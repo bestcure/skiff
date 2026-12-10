@@ -1,0 +1,6 @@
+COMMAND: agy.exe -p "Inspect sample.png ..." --output-format json --mode auto
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 13416
+--- STDOUT (redacted) ---
+{"conversation_id":"57be007e-1dbd-4fd8-9257-b76acdacd03c","status":"SUCCESS","response":"SKIFF42\n","duration_seconds":7.4335284999999995,"num_turns":1,"usage":{"input_tokens":14632,"output_tokens":213,"thinking_tokens":163,"cache_read_tokens":8942,"total_tokens":14845}}
+
+--- STDERR (redacted) ---

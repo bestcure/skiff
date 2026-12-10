@@ -1,0 +1,8 @@
+COMMAND: agy.exe --print= --input-format stream-json --output-format stream-json
+EXIT_CODE: 1 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 4437
+--- STDOUT (redacted) ---
+{"event":"init","conversation_id":"d7dc9abf-c473-4dbc-83a3-19040bea337c","init":{"cwd":"<FIXTURE_CWD>","permission_mode":"request-review","sanitized_by":"sp03-allowlist-v1"}}
+{"event":"result","result":{"conversation_id":"d7dc9abf-c473-4dbc-83a3-19040bea337c","status":"ERROR","response":"","error":"stream input message is missing the \"event\" field","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}}
+
+--- STDERR (redacted) ---
+error: stream input message is missing the "event" field

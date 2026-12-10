@@ -1,0 +1,6 @@
+COMMAND: claude -p "Reply with exactly: SKIFF_CLAUDE_OK" --output-format text --no-session-persistence --tools ""
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 4308
+--- STDOUT (redacted) ---
+SKIFF_CLAUDE_OK
+
+--- STDERR (redacted) ---

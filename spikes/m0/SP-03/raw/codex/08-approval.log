@@ -1,0 +1,13 @@
+COMMAND: codex exec -c approval_policy="never" --json
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 11183
+--- STDOUT (redacted) ---
+{"type":"thread.started","thread_id":"01a25f84-7f55-7492-b98c-c3bbeb7cb97c"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"APPROVAL_POLICY_OK"}}
+{"type":"turn.completed","usage":{"input_tokens":20897,"cached_input_tokens":13696,"cache_write_input_tokens":0,"output_tokens":9,"reasoning_output_tokens":0}}
+
+--- STDERR (redacted) ---
+Reading additional input from stdin...
+2026-12-10T10:34:08.773165Z  WARN codex_mcp_startup: MCP server unavailable server_name="<REDACTED_USER_MCP>" reason="initialization failed"
+2026-12-10T10:34:09.820200Z  WARN codex_mcp_startup: MCP server unavailable server_name="<REDACTED_USER_MCP>" reason="startup still pending; omitted from this turn"
+2026-12-10T10:34:09.842397Z  WARN codex_mcp_startup: MCP server unavailable server_name="<REDACTED_USER_MCP>" reason="initialization failed"

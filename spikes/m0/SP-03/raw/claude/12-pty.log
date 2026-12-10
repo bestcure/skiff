@@ -1,0 +1,5 @@
+COMMAND: claude (no -p, piped stdio)
+EXIT_CODE: 1 | SIGNAL: null | TIMED_OUT: true | ELAPSED_MS: 4280
+--- STDOUT (redacted) ---
+
+--- STDERR (redacted) ---

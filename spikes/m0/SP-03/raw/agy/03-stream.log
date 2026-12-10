@@ -1,0 +1,10 @@
+COMMAND: agy.exe -p "Reply with exactly: STREAM_OK" --output-format stream-json
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 7389
+--- STDOUT (redacted) ---
+{"event":"init","conversation_id":"f169bd9e-beaf-4941-a07a-00815466d81a","init":{"cwd":"<FIXTURE_CWD>","permission_mode":"request-review","sanitized_by":"sp03-allowlist-v1"}}
+{"event":"step_update","step_update":{"conversation_id":"f169bd9e-beaf-4941-a07a-00815466d81a","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"f169bd9e-beaf-4941-a07a-00815466d81a","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"STREAM_OK"}}
+{"event":"step_update","step_update":{"conversation_id":"f169bd9e-beaf-4941-a07a-00815466d81a","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":3.865983,"usage":{"input_tokens":11141,"output_tokens":30,"thinking_tokens":26,"cache_read_tokens":0,"total_tokens":11171}}}
+{"event":"result","result":{"conversation_id":"f169bd9e-beaf-4941-a07a-00815466d81a","status":"SUCCESS","response":"STREAM_OK\n","duration_seconds":3.9506204,"num_turns":1,"usage":{"input_tokens":11141,"output_tokens":30,"thinking_tokens":26,"cache_read_tokens":0,"total_tokens":11171}}}
+
+--- STDERR (redacted) ---

@@ -1,0 +1,17 @@
+COMMAND: codex exec --ephemeral -s read-only --json "Reply with exactly: STREAM_OK"
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 11704
+--- STDOUT (redacted) ---
+{"type":"thread.started","thread_id":"01a25f83-297d-7700-8ec7-090737cce38b"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"STREAM_OK"}}
+{"type":"turn.completed","usage":{"input_tokens":21673,"cached_input_tokens":8320,"cache_write_input_tokens":0,"output_tokens":6,"reasoning_output_tokens":0}}
+
+--- STDERR (redacted) ---
+Reading additional input from stdin...
+2026-12-10T10:32:41.269438Z  WARN codex_mcp_startup: MCP server unavailable server_name="<REDACTED_USER_MCP>" reason="initialization failed"
+WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+- To review requests yourself, run this turn from the TUI.
+- To change the thread's saved reviewer, pass `--config 'approvals_reviewer="auto_review"'` to `codex exec resume`.
+- To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `codex exec resume`.
+2026-12-10T10:32:42.319276Z  WARN codex_mcp_startup: MCP server unavailable server_name="<REDACTED_USER_MCP>" reason="startup still pending; omitted from this turn"
+2026-12-10T10:32:42.331430Z  WARN codex_mcp_startup: MCP server unavailable server_name="<REDACTED_USER_MCP>" reason="initialization failed"

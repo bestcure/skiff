@@ -1,0 +1,9 @@
+COMMAND: claude -p ... -> terminate mid-stream
+EXIT_CODE: 1 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 1098
+EXTRA: killedAtMs=589
+--- STDOUT (redacted) ---
+{"type":"system","subtype":"hook_started","hook_id":"019533b8-abfd-4e99-86da-b1c1dd55026e","hook_name":"SessionStart:startup","hook_event":"SessionStart","uuid":"91a48f22-6d1d-4baf-9afa-1b54b788982e","session_id":"c568f498-75e7-49a9-be04-99423b6c8132","written_at":"2026-12-10T10:32:19.287Z"}
+{"type":"system","subtype":"hook_started","hook_id":"f25bf58f-228b-4857-bac7-7afe21eba30a","hook_name":"SessionStart:startup","hook_event":"SessionStart","uuid":"91dffcc9-1fd0-4c1c-b315-25e3577a054e","session_id":"c568f498-75e7-49a9-be04-99423b6c8132","written_at":"2026-12-10T10:32:19.287Z"}
+{"type":"system","subtype":"hook_response","hook_id":"f25bf58f-228b-4857-bac7-7afe21eba30a","hook_name":"SessionStart:startup","hook_event":"SessionStart","output":"","stdout":"","stderr":"","exit_code":0,"outcome":"success","uuid":"328b392e-a09b-490e-aa1d-6fbcf208a3c3","session_id":"c568f498-75e7-49a9-be04-99423b6c8132","written_at":"2026-12-10T10:32:19.598Z"}
+
+--- STDERR (redacted) ---

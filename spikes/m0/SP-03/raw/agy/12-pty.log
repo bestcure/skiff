@@ -1,0 +1,5 @@
+COMMAND: agy.exe (no -p, piped stdio)
+EXIT_CODE: -1 | SIGNAL: TIMEOUT | TIMED_OUT: true | ELAPSED_MS: 4297
+--- STDOUT (redacted) ---
+
+--- STDERR (redacted) ---

@@ -1,0 +1,6 @@
+COMMAND: agy.exe -p ... --mode plan --output-format json
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 6807
+--- STDOUT (redacted) ---
+{"conversation_id":"1d20d8b5-ce0d-4212-94e0-ed27cc98ae8f","status":"SUCCESS","response":"PLAN_OK\n","duration_seconds":3.4872954,"num_turns":1,"usage":{"input_tokens":10914,"output_tokens":125,"thinking_tokens":121,"cache_read_tokens":0,"total_tokens":11039}}
+
+--- STDERR (redacted) ---

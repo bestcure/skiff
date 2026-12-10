@@ -1,0 +1,6 @@
+COMMAND: codex login status
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 132
+--- STDOUT (redacted) ---
+
+--- STDERR (redacted) ---
+Logged in using ChatGPT

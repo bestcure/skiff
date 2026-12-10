@@ -1,0 +1,8 @@
+COMMAND: agy.exe -p ... --resume 18c3bde6-4bdf-431f-bef4-8f9517a1e7b2
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 8127
+EXTRA: step1_exit=0 step1_out={"conversation_id":"18c3bde6-4bdf-431f-bef4-8f9517a1e7b2","status":"SUCCESS","response":"OK\n","duration_seconds":2.9818827,"num_turns":1,"usage":{"input_tokens":11149,"output_tokens":30,"thinking_tokens":28,"cache_read_tokens":0,"total_tokens":11179}}
+
+--- STDOUT (redacted) ---
+{"conversation_id":"18c3bde6-4bdf-431f-bef4-8f9517a1e7b2","status":"SUCCESS","response":"SKIFF_NONCE_9531\n","duration_seconds":9.735577,"num_turns":2,"usage":{"input_tokens":13608,"output_tokens":71,"thinking_tokens":58,"cache_read_tokens":8938,"total_tokens":13679}}
+
+--- STDERR (redacted) ---

@@ -21,7 +21,7 @@ dist/
 *.tmp
 *.log
 spikes/**/tmp/
-!spikes/**/raw/*.log
+!spikes/**/raw/**/*.log
 
 # Secrets & OS junk
 .env

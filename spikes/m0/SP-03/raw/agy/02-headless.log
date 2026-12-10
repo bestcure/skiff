@@ -1,0 +1,6 @@
+COMMAND: agy.exe -p "Reply with exactly: SKIFF_AGY_OK" --output-format text
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 9634
+--- STDOUT (redacted) ---
+SKIFF_AGY_OK
+
+--- STDERR (redacted) ---

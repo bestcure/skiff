@@ -1,0 +1,8 @@
+COMMAND: agy.exe -p ... -> terminate mid-stream
+EXIT_CODE: 1 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 3300
+EXTRA: killedAtMs=2897
+--- STDOUT (redacted) ---
+{"event":"init","conversation_id":"97134676-eb44-4e5c-9464-e96545cd6d59","init":{"cwd":"<FIXTURE_CWD>","permission_mode":"request-review","sanitized_by":"sp03-allowlist-v1"}}
+{"event":"step_update","step_update":{"conversation_id":"97134676-eb44-4e5c-9464-e96545cd6d59","step_index":0,"state":"DONE","step_type":"user_input"}}
+
+--- STDERR (redacted) ---

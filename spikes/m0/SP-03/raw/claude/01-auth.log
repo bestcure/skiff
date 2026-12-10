@@ -1,0 +1,22 @@
+COMMAND: claude auth status
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 160
+--- STDOUT (redacted) ---
+{
+  "loggedIn": true,
+  "authMethod": "claude.ai",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "C:\\Users\\<REDACTED_USER>\\.claude\\projects",
+  "configDirectory": "C:\\Users\\<REDACTED_USER>\\.claude",
+  "loginExpiresAt": "2026-12-23T10:03:09.534Z",
+  "consoleProfileSignInOffered": true,
+  "email": "<REDACTED>",
+  "orgId": "<REDACTED>",
+  "orgName": "<REDACTED>",
+  "subscriptionType": "team",
+  "storedClaudeAiLogin": true,
+  "planTier": "other",
+  "storedLoginOrganizationUuid": "<REDACTED>"
+}
+
+--- STDERR (redacted) ---

@@ -1,0 +1,35 @@
+COMMAND: codex exec --ephemeral -s read-only "Reply with exactly: SKIFF_CODEX_OK"
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 10045
+--- STDOUT (redacted) ---
+SKIFF_CODEX_OK
+
+--- STDERR (redacted) ---
+Reading additional input from stdin...
+2026-12-10T10:32:31.276850Z  WARN codex_mcp_startup: MCP server unavailable server_name="<REDACTED_USER_MCP>" reason="initialization failed"
+WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+- To review requests yourself, run this turn from the TUI.
+- To change the thread's saved reviewer, pass `--config 'approvals_reviewer="auto_review"'` to `codex exec resume`.
+- To disable approval prompts for this and future turns, pass `--config 'approval_policy="never"'` to `codex exec resume`.
+OpenAI Codex v0.175.0
+--------
+workdir: <REPO_ROOT>\spikes\m0\SP-03\tmp\fixture
+model: gpt-6-astra
+provider: openai
+approval: on-request
+sandbox: read-only
+reasoning effort: medium
+reasoning summaries: none
+session id: 01a25f83-0239-77d2-b1ef-2dcbb62fe4cc
+--------
+user
+Reply with exactly: SKIFF_CODEX_OK
+2026-12-10T10:32:32.321145Z  WARN codex_mcp_startup: MCP server unavailable server_name="<REDACTED_USER_MCP>" reason="startup still pending; omitted from this turn"
+2026-12-10T10:32:32.340392Z  WARN codex_mcp_startup: MCP server unavailable server_name="<REDACTED_USER_MCP>" reason="initialization failed"
+hook: SessionStart
+hook: SessionStart
+hook: SessionStart Completed
+hook: SessionStart Failed
+codex
+SKIFF_CODEX_OK
+tokens used
+7,989

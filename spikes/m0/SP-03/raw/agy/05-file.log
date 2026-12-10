@@ -1,0 +1,6 @@
+COMMAND: agy.exe -p "..." --output-format json --mode auto
+EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 12525
+--- STDOUT (redacted) ---
+{"conversation_id":"5c4d8075-d38d-44eb-88e5-49704f0fa652","status":"SUCCESS","response":"SKIFF_SP03_FILE_TOKEN_9481\n","duration_seconds":8.1895753,"num_turns":1,"usage":{"input_tokens":13579,"output_tokens":193,"thinking_tokens":132,"cache_read_tokens":8952,"total_tokens":13772}}
+
+--- STDERR (redacted) ---

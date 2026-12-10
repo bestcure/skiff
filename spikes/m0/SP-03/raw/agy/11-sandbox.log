@@ -1,0 +1,10 @@
+COMMAND: agy.exe -p ... --sandbox --mode auto --print-timeout 20s --output-format json
+EXIT_CODE: 3 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 24158
+EXTRA: forbidden_file_created=false
+--- STDOUT (redacted) ---
+{"conversation_id":"2e118018-2d7e-4016-84d5-b3a01a10640e","status":"ERROR","response":"","error":"print timeout after 20s with the turn still in progress; the response is partial","duration_seconds":14.2593011,"num_turns":1,"usage":{"input_tokens":4640,"output_tokens":453,"thinking_tokens":351,"cache_read_tokens":17908,"total_tokens":5093},"finished_reason":"print_timeout"}
+
+--- STDERR (redacted) ---
+[agy] print timeout after 20s with turn in progress; returning partial output
+error: print timeout after 20s with the turn still in progress; the response is partial
+AGY_ERROR: {"short_error":"print timeout after 20s with the turn still in progress; the response is partial","status":"DEADLINE_EXCEEDED","retryable":false,"reason":"print_timeout"}

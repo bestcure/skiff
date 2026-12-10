@@ -1,0 +1,6 @@
+COMMAND: codex (no exec, piped stdio)
+EXIT_CODE: 1 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 123
+--- STDOUT (redacted) ---
+
+--- STDERR (redacted) ---
+ERROR: TERM is set to "dumb". Refusing to start the interactive TUI because no terminal is available for a confirmation prompt (stdin/stderr is not a TTY). Run in a supported terminal or unset TERM.
