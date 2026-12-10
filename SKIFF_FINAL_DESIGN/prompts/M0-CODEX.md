@@ -1,0 +1,2 @@
+# Codex review
+Read original specification and candidate SHA in separate worktree. Review requirement coverage, architecture boundaries, runtime authority, security enforcement, data integrity, concurrency/deadlock, bounded queues, recovery, performance, dependency and test quality. Do not edit implementation by default. Record findings with severity, requirement, file/line, expected/observed, evidence, risk vs reproduced. Review spike ADR alternatives and limitations. Critical/high block; no unsupported pass. Return to AGY for rework.

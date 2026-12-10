@@ -1,0 +1,7 @@
+# Open decisions and limitations
+- This reconstruction uses available approved conversation summaries and latest messages, not the original Work ZIP. Exact earlier requirement IDs, full performance sub-budgets and every detailed approval may be missing. Reconcile with original package if recovered before claiming complete traceability.
+- Existing Skiff Concept D documents/code may differ from this Lavender Dark ADE baseline; inventory and present conflicts, do not silently overwrite or merge. No repository inspection performed here.
+- Retention conflict: earlier audit indefinite and temporary screenshots 90d vs later audit 365d and generic unreferenced artifacts 30d. Proposed reconciliation (not approved): audit indefinite, temporary screenshots 90d, generic unreferenced 30d; referenced artifacts protected. Raw logs 30d, service logs 7d, events 90d, last 7 backups candidates; 20GB soft budget example. Require owner approval before destructive cleanup.
+- Settings profile names earlier Strict/Balanced vs later Read-only/Balanced/Autonomous/Custom: later security model is intended baseline; map legacy names explicitly.
+- All technologies, OS isolation, CLI capabilities/terms, TLS/PWA, native WebView, PTY recovery, contrast and numeric budgets unverified. No implementation/test performed.
+- Reference images generated earlier are illustrative, may have incorrect alignment/menu/status/progress. Normative UX spec overrides them. No pixel-perfect claim.

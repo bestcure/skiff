@@ -1,0 +1,33 @@
+# Build & Dependency Artifacts
+target/
+node_modules/
+dist/
+.vite/
+*.exe
+*.pdb
+*.dll
+*.lib
+*.exp
+
+# SQLite transient files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Temp & Spike working dirs (keep report.md and raw/**)
+*.tmp
+*.log
+spikes/**/tmp/
+!spikes/**/raw/*.log
+
+# Secrets & OS junk
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+.DS_Store
+Thumbs.db
