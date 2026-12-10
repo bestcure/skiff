@@ -1,0 +1,15 @@
+Tailscale Status Check (Executed outside sandbox via BypassSandbox: true; identifiers sanitized)
+Client Version: 1.104.7-tfb3b9b296-g0651cc45e
+BackendState: Running
+TUN: true
+HaveNodeKey: true
+MagicDNSEnabled: true
+Self OS: windows (Online: true)
+Peer Summary (3 peers, identifiers redacted):
+- Peer 1: OS=macOS, Online=true, Active=true, DirectCurAddr=present
+- Peer 2: OS=iOS, Online=true, Active=false, Relay=tok
+- Peer 3: OS=windows, Online=false
+
+Sandbox Findings:
+- Inside sandbox, `tailscale status` fails with `open \\.\pipe\ProtectedPrefix\Administrators\Tailscale\tailscaled: Access is denied.`
+- Network/tailscale IPC commands require non-sandbox execution (`BypassSandbox: true`).

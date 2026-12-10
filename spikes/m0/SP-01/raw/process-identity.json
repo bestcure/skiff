@@ -1,0 +1,8 @@
+﻿{
+    "pid":  28260,
+    "process_start_time_100ns":  134413719654136391,
+    "runtime_instance_id":  "01a25f7d-210c-7255-9493-6705062e2932",
+    "ipc_addr":  "127.0.0.1:53534",
+    "auth_token_present":  true,
+    "started_at_epoch_ms":  1796898365713
+}

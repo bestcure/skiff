@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "host_id": "host-sp05",
+  "snapshot_watermark_seq": 10,
+  "db_sha256": "aaff97b9a827718e0958faf410202f5fad1e91cffae51970b2a0210798bbc936",
+  "pinned_artifact_sha256s": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  ],
+  "secrets_excluded": true,
+  "external_repos_separate": true
+}

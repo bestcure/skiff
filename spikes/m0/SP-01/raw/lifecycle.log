@@ -1,0 +1,42 @@
+﻿=== TEST 1: DETACHED LAUNCH & SINGLE-INSTANCE LOCK ===
+Launch1 exit=0 out={"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:53534","pid":28260,"process_start_time_100ns":134413719654136391,"runtime_instance_id":"01a25f7d-210c-7255-9493-6705062e2932"}
+Duplicate launch exit=2 out={"event":"ALREADY_RUNNING","ipc_addr":"127.0.0.1:53534","pid":28260,"process_start_time_100ns":134413719654136391,"runtime_instance_id":"01a25f7d-210c-7255-9493-6705062e2932"}
+Graceful shutdown exit=0 out=HEALTH pid=28260 start=134413719654136391 instance_id=01a25f7d-210c-7255-9493-6705062e2932 ticks=35 events=36
+EVENT seq=1 kind=runtime.started tick=0 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=2 kind=worker.heartbeat tick=1 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=3 kind=worker.heartbeat tick=2 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=4 kind=worker.heartbeat tick=3 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=5 kind=worker.heartbeat tick=4 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=6 kind=worker.heartbeat tick=5 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=7 kind=worker.heartbeat tick=6 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=8 kind=worker.heartbeat tick=7 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=9 kind=worker.heartbeat tick=8 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=10 kind=worker.heartbeat tick=9 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=11 kind=worker.heartbeat tick=10 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=12 kind=worker.heartbeat tick=11 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=13 kind=worker.heartbeat tick=12 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=14 kind=worker.heartbeat tick=13 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=15 kind=worker.heartbeat tick=14 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=16 kind=worker.heartbeat tick=15 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=17 kind=worker.heartbeat tick=16 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=18 kind=worker.heartbeat tick=17 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=19 kind=worker.heartbeat tick=18 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=20 kind=worker.heartbeat tick=19 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=21 kind=worker.heartbeat tick=20 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=22 kind=worker.heartbeat tick=21 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=23 kind=worker.heartbeat tick=22 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=24 kind=worker.heartbeat tick=23 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=25 kind=worker.heartbeat tick=24 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=26 kind=worker.heartbeat tick=25 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=27 kind=worker.heartbeat tick=26 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=28 kind=worker.heartbeat tick=27 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=29 kind=worker.heartbeat tick=28 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=30 kind=worker.heartbeat tick=29 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=31 kind=worker.heartbeat tick=30 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=32 kind=worker.heartbeat tick=31 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=33 kind=worker.heartbeat tick=32 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=34 kind=worker.heartbeat tick=33 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=35 kind=worker.heartbeat tick=34 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+EVENT seq=36 kind=worker.heartbeat tick=35 instance_id=01a25f7d-210c-7255-9493-6705062e2932
+LAST_SEQ=36
+SHUTDOWN status=200 body={"instance_id":"01a25f7d-210c-7255-9493-6705062e2932","status":"shutting_down"}

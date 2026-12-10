@@ -1,0 +1,15 @@
+AGY CLI Check (Executed outside sandbox via BypassSandbox: true)
+Binary Path: C:\Users\<USER>\AppData\Local\agy\bin\agy.exe
+Version: 1.5.27
+
+Sandbox Findings:
+1. Inside sandbox, `Get-Command agy` failed with `UnauthorizedAccessException` because PATH contains sandbox-unreadable directories (`AppData\Roaming\Antigravity\bin`, `AppData\Local\Programs\Antigravity\bin`, `Program Files\Microsoft SQL Server\170\DTS\Binn\`).
+2. Direct invocation of `agy.exe` inside sandbox failed with `Access is denied` (`UnauthorizedAccessException`).
+3. Outside sandbox, `agy.exe --version` returned `1.5.27`.
+
+Key Observed Flags & Subcommands (`agy.exe --help`):
+- Print/Headless: `-p`, `--print`, `--print-timeout`
+- Formats: `--output-format (text|json|stream-json)`, `--input-format (text|stream-json)`, `--json-schema`
+- Session/Resume: `-c`/`--continue`, `-r`/`--conversation`/`--resume`, `--agent`, `--model`, `--effort`
+- Permissions/Sandbox: `--mode (accept-edits|auto|plan)`, `--sandbox`, `--dangerously-skip-permissions`, `--add-dir`
+- Subcommands: `acp`, `agent`, `agents`, `conversations`, `mcp`, `models`, `plugin`, `remote-control`, `usage`

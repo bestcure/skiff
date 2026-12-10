@@ -1,0 +1,187 @@
+{
+  "executed_at": "2026-12-10T10:37:26.427Z",
+  "os": "win32 x64",
+  "clis": {
+    "claude": {
+      "version": "2.1.341 (Claude Code)",
+      "auth": {
+        "status": "supported",
+        "evidence": "raw/claude/01-auth.log"
+      },
+      "headless": {
+        "status": "supported",
+        "evidence": "raw/claude/02-headless.log"
+      },
+      "stream": {
+        "status": "supported",
+        "evidence": "raw/claude/03-stream.log"
+      },
+      "pty": {
+        "status": "unknown",
+        "note": "Timed out under piped stdio; real ConPTY verification deferred to SP-04",
+        "evidence": "raw/claude/12-pty.log"
+      },
+      "resume": {
+        "status": "supported",
+        "evidence": "raw/claude/04-resume.log"
+      },
+      "image": {
+        "status": "supported",
+        "evidence": "raw/claude/06-image.log"
+      },
+      "file": {
+        "status": "supported",
+        "evidence": "raw/claude/05-file.log"
+      },
+      "mcp": {
+        "status": "supported",
+        "evidence": "raw/claude/07-mcp.log"
+      },
+      "approval": {
+        "status": "supported",
+        "note": "dontAsk + permission-prompts none blocks ungranted Write cleanly",
+        "evidence": "raw/claude/08-approval.log"
+      },
+      "live_input": {
+        "status": "supported",
+        "note": "2-turn stream-json stdin verified",
+        "evidence": "raw/claude/09-live-input.log"
+      },
+      "cancel": {
+        "status": "supported",
+        "evidence": "raw/claude/10-cancel.log"
+      },
+      "sandbox": {
+        "status": "supported",
+        "note": "--restricted removes Bash/WebFetch and confines tools; not OS kernel isolation",
+        "evidence": "raw/claude/11-sandbox.log"
+      },
+      "usage": {
+        "status": "supported",
+        "evidence": "raw/claude/03-stream.log"
+      }
+    },
+    "codex": {
+      "version": "codex-cli 0.175.0",
+      "auth": {
+        "status": "supported",
+        "evidence": "raw/codex/01-auth.log"
+      },
+      "headless": {
+        "status": "supported",
+        "evidence": "raw/codex/02-headless.log"
+      },
+      "stream": {
+        "status": "supported",
+        "evidence": "raw/codex/03-stream.log"
+      },
+      "pty": {
+        "status": "unknown",
+        "note": "TUI requires ConPTY/TTY",
+        "evidence": "raw/codex/12-pty.log"
+      },
+      "resume": {
+        "status": "supported",
+        "evidence": "raw/codex/04-resume.log"
+      },
+      "image": {
+        "status": "supported",
+        "note": "Dedicated -i sample.png attachment flag",
+        "evidence": "raw/codex/06-image.log"
+      },
+      "file": {
+        "status": "supported",
+        "evidence": "raw/codex/05-file.log"
+      },
+      "mcp": {
+        "status": "error",
+        "note": "Discovered inline MCP server but failed in exec mode with: MCP tool call requires approval, but approval policy is never",
+        "evidence": "raw/codex/07-mcp.log"
+      },
+      "approval": {
+        "status": "supported",
+        "note": "Supports approval_policy (on-request/never); exec auto-rejects human prompts",
+        "evidence": "raw/codex/08-approval.log"
+      },
+      "live_input": {
+        "status": "supported",
+        "note": "codex queue --thread for daemon/remote threads; codex exec lacks stream-json stdin",
+        "evidence": "raw/codex/09-live-input.log"
+      },
+      "cancel": {
+        "status": "supported",
+        "evidence": "raw/codex/10-cancel.log"
+      },
+      "sandbox": {
+        "status": "supported",
+        "note": "-s read-only enforces Windows OS permission denial (Access Denied)",
+        "evidence": "raw/codex/11-sandbox.log"
+      },
+      "usage": {
+        "status": "supported",
+        "evidence": "raw/codex/03-stream.log"
+      }
+    },
+    "agy": {
+      "version": "1.5.27",
+      "auth": {
+        "status": "supported",
+        "evidence": "raw/agy/01-auth-usage.log"
+      },
+      "headless": {
+        "status": "supported",
+        "evidence": "raw/agy/02-headless.log"
+      },
+      "stream": {
+        "status": "supported",
+        "evidence": "raw/agy/03-stream.log"
+      },
+      "pty": {
+        "status": "unknown",
+        "note": "Timed out under piped stdio; real ConPTY verification deferred to SP-04",
+        "evidence": "raw/agy/12-pty.log"
+      },
+      "resume": {
+        "status": "supported",
+        "evidence": "raw/agy/04-resume.log"
+      },
+      "image": {
+        "status": "supported",
+        "note": "No -i attachment flag; workspace image file inspection supported",
+        "evidence": "raw/agy/06-image.log"
+      },
+      "file": {
+        "status": "supported",
+        "evidence": "raw/agy/05-file.log"
+      },
+      "mcp": {
+        "status": "supported",
+        "note": "Global MCP registry (agy mcp add/list); no per-invocation --mcp-config flag",
+        "evidence": "raw/agy/07-mcp.log"
+      },
+      "approval": {
+        "status": "supported",
+        "note": "--mode (accept-edits|auto|plan) + --dangerously-skip-permissions",
+        "evidence": "raw/agy/08-approval.log"
+      },
+      "live_input": {
+        "status": "unknown",
+        "note": "--input-format stream-json exists, rejected Claude-style payload with: stream input message is missing the \"event\" field",
+        "evidence": "raw/agy/09-live-input.log"
+      },
+      "cancel": {
+        "status": "supported",
+        "evidence": "raw/agy/10-cancel.log"
+      },
+      "sandbox": {
+        "status": "error",
+        "note": "--sandbox --mode auto hit print_timeout (exit 3) at 20s; forbidden_agy.txt not created, but denial unconfirmed due to timeout",
+        "evidence": "raw/agy/11-sandbox.log"
+      },
+      "usage": {
+        "status": "supported",
+        "evidence": "raw/agy/01-auth-usage.log"
+      }
+    }
+  }
+}

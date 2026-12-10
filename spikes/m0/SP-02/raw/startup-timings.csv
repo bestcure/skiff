@@ -1,0 +1,5 @@
+run_label,platform,setup_elapsed_ms,dom_loaded_ms,first_paint_ms,total_startup_ms
+cold,windows,643.93,109.30,248.40,876.64
+warm-1,windows,511.36,86.10,222.30,723.15
+warm-2,windows,478.77,83.40,230.10,697.82
+warm-3,windows,519.21,78.40,212.30,718.12

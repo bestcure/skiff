@@ -1,0 +1,28 @@
+﻿=== PLAIN RUSTC (SANDBOXED) ===
+ExitCode: 1
+rustc : error: linker `link.exe` not found
+At line:4 char:13
++ $plainOut = rustc <REPO_ROOT>\spikes\m0\wave0-env\tmp\hell ...
++             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (error: linker `link.exe` not found:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  |
+  = note: program not found
+
+note: the msvc targets depend on the msvc linker but `link.exe` was not found
+
+note: please ensure that Visual Studio 2017 or later, or Build Tools for Visual Studio were installed with the Visual C
+++ option
+
+note: VS Code is a different product, and is not sufficient
+
+error: aborting due to 1 previous error
+
+
+=== WITH scripts/env-msvc.ps1 (SANDBOXED) ===
+where link.exe: C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\link.exe
+where cl.exe: C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\cl.exe
+ExitCode: 0
+
+Run ExitCode: 0 | Output: skiff-wave0-msvc-ok

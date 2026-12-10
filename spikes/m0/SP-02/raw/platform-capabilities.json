@@ -1,0 +1,26 @@
+{
+  "arch": "x86_64",
+  "clipboard_error": null,
+  "clipboard_roundtrip_ok": true,
+  "device_pixel_ratio": 1.0,
+  "dom_loaded_ms": 78.4,
+  "first_paint_ms": 212.3,
+  "intercepted_shortcuts_js": [
+    "Ctrl+K",
+    "Ctrl+1",
+    "Ctrl+2",
+    "Ctrl+3",
+    "Ctrl+4",
+    "Ctrl+5",
+    "Ctrl+,",
+    "Ctrl+R",
+    "Ctrl+F",
+    "Ctrl+P"
+  ],
+  "platform": "windows",
+  "run_label": "warm-3",
+  "setup_elapsed_ms": 519.21,
+  "total_startup_ms": 718.12,
+  "window_inner_height": 720,
+  "window_inner_width": 1280
+}

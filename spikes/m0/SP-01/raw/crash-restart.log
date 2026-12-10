@@ -1,0 +1,15 @@
+﻿=== TEST 3: PID REUSE / STALE LOCK PROTECTION ===
+Launch over forged PID-reused lock exit=0
+Stderr: RECOVERED_STALE_LOCK: reason=pid_reused pid=19728 recorded_start=123456789 observed_start=134413719620841577 (did NOT touch unrelated process)
+Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:53546","pid":18112,"process_start_time_100ns":134413719731630406,"runtime_instance_id":"01a25f7d-3e43-7576-a50e-669bd478055d"}
+Recovered PID=18112 instance_id=01a25f7d-3e43-7576-a50e-669bd478055d (shell PID=19728 untouched)
+=== TEST 4: FORCED CRASH & CLEAN RESTART ===
+taskkill /F /PID 18112 exit=0 out=SUCCESS: The process with PID 18112 has been terminated.
+Restart after crash exit=0
+Stderr: RECOVERED_STALE_LOCK: reason=dead_pid old_pid=18112 old_instance_id=01a25f7d-3e43-7576-a50e-669bd478055d
+Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:53548","pid":26448,"process_start_time_100ns":134413719739424163,"runtime_instance_id":"01a25f7d-4151-7088-b63d-a49267946116"}
+Final cleanup shutdown exit=0 out=HEALTH pid=26448 start=134413719739424163 instance_id=01a25f7d-4151-7088-b63d-a49267946116 ticks=1 events=2
+EVENT seq=1 kind=runtime.started tick=0 instance_id=01a25f7d-4151-7088-b63d-a49267946116
+EVENT seq=2 kind=worker.heartbeat tick=1 instance_id=01a25f7d-4151-7088-b63d-a49267946116
+LAST_SEQ=2
+SHUTDOWN status=200 body={"instance_id":"01a25f7d-4151-7088-b63d-a49267946116","status":"shutting_down"}
