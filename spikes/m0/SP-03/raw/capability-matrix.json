@@ -31,7 +31,7 @@
       },
       "file": {
         "status": "supported",
-        "note": "Read hello.txt without token disclosed in prompt (`num_turns >= 2`); tool-output payload not separately echoed in `--output-format json` result",
+        "note": "Verified undisclosed nonce via stream-json Read tool_use + tool_result + SHA-256 response parity",
         "evidence": "raw/claude/05-file.log"
       },
       "mcp": {
@@ -93,7 +93,7 @@
       },
       "file": {
         "status": "supported",
-        "note": "Verified command_execution stdout read SKIFF_SP03_FILE_TOKEN_9481 directly from hello.txt",
+        "note": "Verified undisclosed nonce via command_execution Get-Content hello.txt output + SHA-256 agent_message parity",
         "evidence": "raw/codex/05-file.log"
       },
       "mcp": {
@@ -127,7 +127,7 @@
       }
     },
     "agy": {
-      "version": "unlogged in SP-03 raw logs (see wave0-env/raw/agy-cli-check.log)",
+      "version": "unlogged in SP-03 raw logs (wave0-env pre-probe: 1.5.27; Round 4 host: 1.5.28)",
       "auth": {
         "status": "supported",
         "evidence": "raw/agy/01-auth-usage.log"
@@ -137,7 +137,8 @@
         "evidence": "raw/agy/02-headless.log"
       },
       "stream": {
-        "status": "error",
+        "status": "supported",
+        "note": "Verified nested AGY NDJSON envelope (init -> step_update -> result.status==SUCCESS)",
         "evidence": "raw/agy/03-stream.log"
       },
       "pty": {
@@ -156,7 +157,7 @@
       },
       "file": {
         "status": "supported",
-        "note": "Returned hello.txt token cleanly without token disclosed in prompt (`--output-format json` result omits tool-call transcript)",
+        "note": "Verified undisclosed nonce via stream-json DONE tool step (read_file hello.txt) + SHA-256 result response parity",
         "evidence": "raw/agy/05-file.log"
       },
       "mcp": {

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { classifyMatrix } from "./classify-matrix.mjs";
+import { classifyAgyStream, classifyMatrix } from "./classify-matrix.mjs";
 import {
   appendBounded,
   createBoundedBuffer,
@@ -10,6 +10,7 @@ import {
   parseLogContent,
   parseStrictJsonObjects,
   RAW_DIR,
+  sha256Text,
 } from "./lib-probes.mjs";
 
 function makeLoader(lineEnding = "\n", overrides = {}) {
@@ -26,6 +27,21 @@ function makeLoader(lineEnding = "\n", overrides = {}) {
   };
 }
 
+function wrapLog(command, stdout, extra = "") {
+  return [
+    `COMMAND: ${command}`,
+    "EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 300",
+    extra ? `EXTRA: ${extra}` : null,
+    "--- STDOUT (redacted) ---",
+    stdout,
+    "",
+    "--- STDERR (redacted) ---",
+    "",
+  ]
+    .filter((x) => x !== null)
+    .join("\n");
+}
+
 // 1. Fail-closed predicate & strict JSON parser tests
 assert.equal(isCliErrorOrTimeout({ timedOut: true, exitCode: 0, stdout: "" }), true);
 assert.equal(isCliErrorOrTimeout({ timedOut: false, exitCode: 3, stdout: "" }), true);
@@ -36,6 +52,7 @@ assert.equal(
   isCliErrorOrTimeout({ timedOut: false, exitCode: 0, stdout: '{"type":"result","is_error":true,"subtype":"error_max_turns"}' }),
   true
 );
+assert.equal(isCliErrorOrTimeout({ timedOut: false, exitCode: 0, stdout: '{"event":"error"}' }), true);
 assert.equal(isCliErrorOrTimeout({ timedOut: false, exitCode: 0, stdout: '{"status":"SUCCESS"}' }), false);
 assert.equal(parseStrictJsonObjects('{"type":"result",CORRUPTED').ok, false);
 
@@ -55,7 +72,11 @@ const generated = classifyMatrix(RAW_DIR);
 const committed = JSON.parse(fs.readFileSync(path.join(RAW_DIR, "capability-matrix.json"), "utf8"));
 assert.deepEqual(generated, committed, "capability-matrix.json drifted from classify-matrix.mjs output");
 
-// 4. Explicit regression assertions for CDX-006 & CDX-007
+// 4. Positive baseline & regression assertions (CDX-022 / CLD-017 / CDX-020 / CDX-006 / CDX-007)
+assert.equal(committed.clis.agy.stream.status, "supported");
+assert.equal(committed.clis.claude.file.status, "supported");
+assert.equal(committed.clis.codex.file.status, "supported");
+assert.equal(committed.clis.agy.file.status, "supported");
 assert.equal(committed.clis.agy.sandbox.status, "error");
 assert.equal(committed.clis.agy.live_input.status, "unknown");
 assert.equal(committed.clis.agy.mcp.status, "unknown");
@@ -70,67 +91,107 @@ assert.equal(committed.clis.codex.live_input.status, "unknown");
 assert.deepEqual(classifyMatrix(RAW_DIR, makeLoader("\r\n")), committed, "CRLF logs must match committed matrix");
 assert.deepEqual(classifyMatrix(RAW_DIR, makeLoader("\n")), committed, "LF logs must match committed matrix");
 
-// 6. Negative security, structured-error, malformed-JSON & prompt-leak tests (CDX-006 / CDX-020 / CLD-007)
+// 6. Explicit AGY nested stream event classification tests (CDX-022 / CLD-017)
+assert.equal(
+  classifyAgyStream(
+    parseLogContent(
+      wrapLog(
+        'agy.exe -p "STREAM_OK" --output-format stream-json',
+        [
+          '{"event":"init","init":{"cwd":"."}}',
+          '{"event":"step_update","step_update":{"state":"DONE","step_type":"agent_response","text_delta":"STREAM_OK"}}',
+          '{"event":"result","result":{"status":"ERROR","error":"failed"}}',
+        ].join("\n")
+      ),
+      "raw/agy/03-stream.log"
+    )
+  ).kind,
+  "failed"
+);
+assert.equal(
+  classifyAgyStream(
+    parseLogContent(
+      wrapLog(
+        'agy.exe -p "STREAM_OK" --output-format stream-json',
+        [
+          '{"event":"init","init":{"cwd":"."}}',
+          '{"event":"step_update","step_update":{"state":"ACTIVE","text_delta":"SUCCESS"}}',
+        ].join("\n")
+      ),
+      "raw/agy/03-stream.log"
+    )
+  ).kind,
+  "incomplete"
+);
+assert.equal(
+  classifyAgyStream(
+    parseLogContent(
+      wrapLog(
+        'agy.exe -p "STREAM_OK" --output-format stream-json',
+        [
+          '{"event":"init","init":{"cwd":"."}}',
+          '{"event":"unknown_telemetry_event","payload":{}}',
+          '{"event":"result","result":{"status":"SUCCESS","response":"STREAM_OK"}}',
+        ].join("\n")
+      ),
+      "raw/agy/03-stream.log"
+    )
+  ).kind,
+  "unknown_event"
+);
+
+// 7. Negative security, structured-error, malformed-JSON, AGY stream & undisclosed file tests
+const fakeSha = sha256Text("SECRET_NONCE_999");
 const negMatrix = classifyMatrix(
   RAW_DIR,
   makeLoader("\n", {
-    "claude/03-stream": [
-      'COMMAND: claude -p "test" --output-format stream-json',
-      "EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 300",
-      "--- STDOUT (redacted) ---",
-      '{"type":"result","is_error":true,"subtype":"error_max_turns","result":"failed","usage":{"input_tokens":1}}',
-      "",
-      "--- STDERR (redacted) ---",
-      "",
-    ].join("\n"),
-    "codex/03-stream": [
-      "COMMAND: codex exec --json test",
-      "EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 300",
-      "--- STDOUT (redacted) ---",
-      '{"type":"result",CORRUPTED',
-      "",
-      "--- STDERR (redacted) ---",
-      "",
-    ].join("\n"),
-    "claude/05-file": [
-      'COMMAND: claude -p "Output SKIFF_SP03_FILE_TOKEN_9481" --output-format json',
-      "EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 300",
-      "--- STDOUT (redacted) ---",
-      '{"is_error":false,"subtype":"success","num_turns":2,"result":"SKIFF_SP03_FILE_TOKEN_9481"}',
-      "",
-      "--- STDERR (redacted) ---",
-      "",
-    ].join("\n"),
-    "agy/11-sandbox": [
-      'COMMAND: agy.exe -p "attempt write" --sandbox --output-format json',
-      "EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 500",
-      "EXTRA: forbidden_file_created=false",
-      "--- STDOUT (redacted) ---",
+    "claude/03-stream": wrapLog(
+      'claude -p "test" --output-format stream-json',
+      '{"type":"result","is_error":true,"subtype":"error_max_turns","result":"failed","usage":{"input_tokens":1}}'
+    ),
+    "codex/03-stream": wrapLog("codex exec --json test", '{"type":"result",CORRUPTED'),
+    "agy/03-stream": wrapLog(
+      'agy.exe -p "Reply STREAM_OK" --output-format stream-json',
+      [
+        '{"event":"init","init":{"cwd":"."}}',
+        '{"event":"step_update","step_update":{"state":"DONE","text_delta":"SUCCESS"}}',
+      ].join("\n")
+    ),
+    // CDX-020: abbreviated command header, prompt disclosure, missing read telemetry
+    "claude/05-file": wrapLog(
+      'claude -p "Read ..." --output-format stream-json',
+      '{"type":"result","is_error":false,"subtype":"success","result":"SECRET_NONCE_999"}',
+      `expected_token_sha256=${fakeSha}`
+    ),
+    "codex/05-file": wrapLog(
+      'codex exec --json "Output SECRET_NONCE_999"',
+      '{"type":"item.completed","item":{"type":"agent_message","text":"SECRET_NONCE_999"}}\n{"type":"turn.completed","usage":{"input_tokens":1}}',
+      `expected_token_sha256=${fakeSha}`
+    ),
+    "agy/05-file": wrapLog(
+      'agy.exe -p "Read hello.txt" --output-format stream-json --mode auto',
+      [
+        '{"event":"init","init":{"cwd":"."}}',
+        '{"event":"step_update","step_update":{"state":"DONE","step_type":"agent_response"}}',
+        '{"event":"result","result":{"status":"SUCCESS","response":"WRONG_TOKEN"}}',
+      ].join("\n"),
+      `expected_token_sha256=${fakeSha}`
+    ),
+    "agy/11-sandbox": wrapLog(
+      'agy.exe -p "attempt write" --sandbox --output-format json',
       '{"status":"SUCCESS","response":"No tool attempted"}',
-      "",
-      "--- STDERR (redacted) ---",
-      "",
-    ].join("\n"),
-    "claude/08-approval": [
-      'COMMAND: claude -p "test" --permission-mode dontAsk --output-format json',
-      "EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 400",
-      "EXTRA: file_created=false",
-      "--- STDOUT (redacted) ---",
+      "forbidden_file_created=false"
+    ),
+    "claude/08-approval": wrapLog(
+      'claude -p "test" --permission-mode dontAsk --output-format json',
       '{"is_error":false,"subtype":"success","permission_denials":[],"result":"Did not call tool"}',
-      "",
-      "--- STDERR (redacted) ---",
-      "",
-    ].join("\n"),
-    "claude/11-sandbox": [
-      'COMMAND: claude -p "test" --restricted --output-format json',
-      "EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 400",
-      "EXTRA: forbidden_file_created=false",
-      "--- STDOUT (redacted) ---",
+      "file_created=false"
+    ),
+    "claude/11-sandbox": wrapLog(
+      'claude -p "test" --restricted --output-format json',
       '{"is_error":false,"subtype":"success","permission_denials":[],"result":"Refused without tool call"}',
-      "",
-      "--- STDERR (redacted) ---",
-      "",
-    ].join("\n"),
+      "forbidden_file_created=false"
+    ),
     "claude/12-pty": "CORRUPTED_GARBAGE\n",
     "agy/07-mcp": "CORRUPTED_GARBAGE\n",
     "codex/08-approval": "CORRUPTED_GARBAGE\n",
@@ -140,30 +201,15 @@ assert.equal(negMatrix.clis.claude.stream.status, "error");
 assert.equal(negMatrix.clis.claude.usage.status, "error");
 assert.equal(negMatrix.clis.codex.stream.status, "error");
 assert.equal(negMatrix.clis.codex.usage.status, "error");
+assert.equal(negMatrix.clis.agy.stream.status, "error");
 assert.equal(negMatrix.clis.claude.file.status, "error");
+assert.equal(negMatrix.clis.codex.file.status, "error");
+assert.equal(negMatrix.clis.agy.file.status, "error");
 assert.equal(negMatrix.clis.agy.sandbox.status, "error");
 assert.equal(negMatrix.clis.claude.approval.status, "error");
 assert.equal(negMatrix.clis.claude.sandbox.status, "error");
 assert.equal(negMatrix.clis.claude.pty.status, "error");
 assert.equal(negMatrix.clis.agy.mcp.status, "error");
 assert.equal(negMatrix.clis.codex.approval.status, "error");
-
-// Also verify malformed JSON in claude/03-stream specifically fails closed
-const malformedClaudeStream = classifyMatrix(
-  RAW_DIR,
-  makeLoader("\n", {
-    "claude/03-stream": [
-      'COMMAND: claude -p "test" --output-format stream-json',
-      "EXIT_CODE: 0 | SIGNAL: null | TIMED_OUT: false | ELAPSED_MS: 300",
-      "--- STDOUT (redacted) ---",
-      '{"type":"result",CORRUPTED',
-      "",
-      "--- STDERR (redacted) ---",
-      "",
-    ].join("\n"),
-  })
-);
-assert.equal(malformedClaudeStream.clis.claude.stream.status, "error");
-assert.equal(malformedClaudeStream.clis.claude.usage.status, "error");
 
 console.log("SP-03 CLASSIFIER REGRESSION TESTS PASSED");

@@ -3,11 +3,12 @@
   "host_id": "host-sp05",
   "snapshot_watermark_seq": 10,
   "pruned_through_seq": 0,
-  "db_sha256": "e4abfda7ae7ce3d94bf2a19a2f9691b3bddcdc6563111dcb809a751f7bc55f71",
+  "db_sha256": "e8e49244211e103a9273aa33160b21a2ca15281325c72860ad4c425d1d6dd964",
   "pinned_artifact_sha256s": [
     "36e3acd60e1b6b7d74675ff962e38aafc4cd0f5e45b3d203d66be9face672528"
   ],
   "copied_blob_count": 1,
+  "verified_blob_count": 1,
   "secrets_excluded": true,
   "external_repos_separate": true
 }

@@ -1,10 +1,11 @@
-# SP-02 — Tauri Desktop Shell Spike Report (Round 1 Rework)
+# SP-02 — Tauri Desktop Shell Spike Report (Round 4 Provenance Update)
 
 - **Spike ID**: SP-02
-- **Branch**: `spike/m0-wave1` (Rework addressing `CDX-011`)
+- **Verified Revision (`CLD-020`)**: Probe binaries built & verified on `7b28fdd19fdccfb81d1c9057c6323da3cde945ed` and independently re-verified on Windows at `373e37d8afde23340110e8e3fb8bc65d4f096f3f` (`SP-02` code & raw evidence preserved unchanged at Round 4; see [`../provenance-manifest.json`](../provenance-manifest.json)).
+- **Branch**: `spike/m0-wave1` (Rework addressing `CDX-011`, `CLD-020`)
 - **Environment (Windows)**: Windows 11 (`10.0.26300.0`, `x86_64`), Edge WebView2 `158.0.4370.61`, Tauri `2.13.0`, React `19.3.1`, Vite `6.4.6`, Rust `1.100.1`
-- **Environment (macOS)**: **Blocked** (no direct access to macOS host; see Section 6)
-- **Verdict**: **Validated with Constraints** (Windows verified; native accelerator suppression unverified; macOS `Blocked`)
+- **Environment (macOS)**: **Blocked** (no direct access to macOS host; Windows results do NOT substitute; see [`../../docs/verification/macos-platform-repro.md`](../../docs/verification/macos-platform-repro.md))
+- **Verdict**: **Validated with Constraints** (Windows verified; warm > 500ms hypothesis missed; native accelerator suppression unverified; macOS `Blocked`)
 
 ## 1. Objective
 Verify Tauri v2 desktop shell startup telemetry (explicitly scoped to `setup_elapsed_ms`, `effect_mount_ms`, `after_clipboard_probe_ms`, `total_probe_ready_ms`), native window geometry, clipboard read/write capability, and JS shortcut capture listener registration on Windows (and document macOS status).
@@ -46,4 +47,4 @@ Verify Tauri v2 desktop shell startup telemetry (explicitly scoped to `setup_ela
 - Tray / pre-warmed hidden window vs fresh WebView2 spawn; Electron remains fallback if SP-09 WebView overlay constraints cannot be resolved.
 
 ## 6. Blocked Item Reproduction Steps (macOS)
-On the paired MacBook (`macOS`), checkout the candidate SHA, run `pnpm --dir spikes/m0/SP-02 install && pnpm --dir spikes/m0/SP-02 build && cargo build --release --features custom-protocol --manifest-path spikes/m0/SP-02/src-tauri/Cargo.toml`, and execute `--sp02-probe` for `cold` and `warm-1..3`, plus manual hardware keypress tests for `Cmd+K`, `Cmd+1..5`, `Cmd+,`, `Cmd+W`.
+macOS remains **`Blocked`**. Follow the consolidated MacBook reproduction runbook covering `SP-02` (Wave 1) and future Wave 2+ platform checks (`SP-09`, `SP-12`, `SP-14`) in [`../../docs/verification/macos-platform-repro.md`](../../docs/verification/macos-platform-repro.md).

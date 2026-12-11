@@ -145,6 +145,7 @@ pub struct BackupManifest {
     pub db_sha256: String,
     pub pinned_artifact_sha256s: Vec<String>,
     pub copied_blob_count: usize,
+    pub verified_blob_count: usize,
     pub secrets_excluded: bool,
     pub external_repos_separate: bool,
 }
@@ -277,9 +278,10 @@ impl PersistenceStore {
         let _guard = self.write_mutex.lock().await;
         let mut tx = self.write_pool.begin().await?;
         sqlx::query(
-            "INSERT INTO messages (id, conversation_id, role, created_seq, created_at_ms) VALUES (?, ?, 'agent', 999, 999)",
+            "INSERT INTO messages (id, host_id, conversation_id, role, created_seq, created_at_ms) VALUES (?, ?, ?, 'agent', 999, 999)",
         )
         .bind(message_id)
+        .bind(host_id)
         .bind(conversation_id)
         .execute(&mut *tx)
         .await?;
@@ -301,6 +303,55 @@ impl PersistenceStore {
         }
     }
 
+    async fn bind_or_verify_host_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        host_id: &str,
+    ) -> Result<(), sqlx::Error> {
+        if host_id.trim().is_empty() {
+            return Err(sqlx::Error::Protocol("host_id must not be empty".into()));
+        }
+        let bound: Option<String> =
+            sqlx::query_scalar("SELECT host_id FROM host_identity WHERE singleton = 1")
+                .fetch_optional(&mut **tx)
+                .await?;
+        match bound {
+            Some(existing) if existing != host_id => Err(sqlx::Error::Protocol(format!(
+                "host_id mismatch: single-host DB is bound to '{}', rejected '{}'",
+                existing, host_id
+            ))),
+            Some(_) => Ok(()),
+            None => {
+                sqlx::query("INSERT INTO host_identity (singleton, host_id) VALUES (1, ?)")
+                    .bind(host_id)
+                    .execute(&mut **tx)
+                    .await?;
+                Ok(())
+            }
+        }
+    }
+
+    async fn verify_host_read<'e, E>(exec: E, host_id: &str) -> Result<(), sqlx::Error>
+    where
+        E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    {
+        if host_id.trim().is_empty() {
+            return Err(sqlx::Error::Protocol("host_id must not be empty".into()));
+        }
+        let bound: Option<String> =
+            sqlx::query_scalar("SELECT host_id FROM host_identity WHERE singleton = 1")
+                .fetch_optional(exec)
+                .await?;
+        if let Some(existing) = bound {
+            if existing != host_id {
+                return Err(sqlx::Error::Protocol(format!(
+                    "host_id mismatch: single-host DB is bound to '{}', rejected '{}'",
+                    existing, host_id
+                )));
+            }
+        }
+        Ok(())
+    }
+
     async fn init_schema(&self) -> Result<(), sqlx::Error> {
         let _guard = self.write_mutex.lock().await;
         sqlx::query(
@@ -309,6 +360,10 @@ impl PersistenceStore {
                 version INTEGER PRIMARY KEY,
                 applied_at_ms INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS host_identity (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                host_id TEXT NOT NULL CHECK (length(trim(host_id)) > 0)
+            );
             CREATE TABLE IF NOT EXISTS host_state (
                 host_id TEXT PRIMARY KEY,
                 latest_host_seq INTEGER NOT NULL,
@@ -316,12 +371,14 @@ impl PersistenceStore {
             );
             CREATE TABLE IF NOT EXISTS conversations (
                 id TEXT PRIMARY KEY,
+                host_id TEXT NOT NULL,
                 title TEXT NOT NULL,
                 created_seq INTEGER NOT NULL DEFAULT 0,
                 created_at_ms INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS messages (
                 id TEXT PRIMARY KEY,
+                host_id TEXT NOT NULL,
                 conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
                 role TEXT NOT NULL,
                 created_seq INTEGER NOT NULL DEFAULT 0,
@@ -382,6 +439,41 @@ impl PersistenceStore {
                 content_rowid='doc_id',
                 tokenize='trigram'
             );
+            CREATE TRIGGER IF NOT EXISTS host_identity_immutable_update
+            BEFORE UPDATE ON host_identity
+            BEGIN
+                SELECT RAISE(ABORT, 'host_identity is immutable once bound');
+            END;
+            CREATE TRIGGER IF NOT EXISTS conversations_host_guard
+            BEFORE INSERT ON conversations
+            BEGIN
+                SELECT RAISE(ABORT, 'host_id mismatch on conversations')
+                WHERE EXISTS (SELECT 1 FROM host_identity WHERE singleton = 1 AND host_id != NEW.host_id);
+            END;
+            CREATE TRIGGER IF NOT EXISTS messages_host_guard
+            BEFORE INSERT ON messages
+            BEGIN
+                SELECT RAISE(ABORT, 'host_id mismatch on messages')
+                WHERE EXISTS (SELECT 1 FROM host_identity WHERE singleton = 1 AND host_id != NEW.host_id);
+            END;
+            CREATE TRIGGER IF NOT EXISTS events_host_guard
+            BEFORE INSERT ON events
+            BEGIN
+                SELECT RAISE(ABORT, 'host_id mismatch on events')
+                WHERE EXISTS (SELECT 1 FROM host_identity WHERE singleton = 1 AND host_id != NEW.host_id);
+            END;
+            CREATE TRIGGER IF NOT EXISTS receipts_host_guard
+            BEFORE INSERT ON command_receipts
+            BEGIN
+                SELECT RAISE(ABORT, 'host_id mismatch on command_receipts')
+                WHERE EXISTS (SELECT 1 FROM host_identity WHERE singleton = 1 AND host_id != NEW.host_id);
+            END;
+            CREATE TRIGGER IF NOT EXISTS host_state_host_guard
+            BEFORE INSERT ON host_state
+            BEGIN
+                SELECT RAISE(ABORT, 'host_id mismatch on host_state')
+                WHERE EXISTS (SELECT 1 FROM host_identity WHERE singleton = 1 AND host_id != NEW.host_id);
+            END;
             INSERT OR IGNORE INTO schema_migrations (version, applied_at_ms) VALUES (1, 1);
             "#,
         )
@@ -400,6 +492,7 @@ impl PersistenceStore {
         // Strict single-writer lock held across BEGIN -> COMMIT -> ordered broadcast dispatch
         let _guard = self.write_mutex.lock().await;
         let mut tx = self.write_pool.begin().await?;
+        Self::bind_or_verify_host_tx(&mut tx, host_id).await?;
 
         let payload_digest = sha256_bytes(
             serde_json::json!({
@@ -465,9 +558,10 @@ impl PersistenceStore {
         let host_seq = ev_res.last_insert_rowid();
 
         sqlx::query(
-            "INSERT OR IGNORE INTO conversations (id, title, created_seq, created_at_ms) VALUES (?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO conversations (id, host_id, title, created_seq, created_at_ms) VALUES (?, ?, ?, ?, ?)",
         )
         .bind(&input.conversation_id)
+        .bind(host_id)
         .bind("Spike Conversation")
         .bind(host_seq)
         .bind(ts)
@@ -475,9 +569,10 @@ impl PersistenceStore {
         .await?;
 
         sqlx::query(
-            "INSERT INTO messages (id, conversation_id, role, created_seq, created_at_ms) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO messages (id, host_id, conversation_id, role, created_seq, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(&msg_id)
+        .bind(host_id)
         .bind(&input.conversation_id)
         .bind(&input.role)
         .bind(host_seq)
@@ -568,6 +663,7 @@ impl PersistenceStore {
     ) -> Result<u64, sqlx::Error> {
         let _guard = self.write_mutex.lock().await;
         let mut tx = self.write_pool.begin().await?;
+        Self::bind_or_verify_host_tx(&mut tx, host_id).await?;
 
         let current_latest: i64 = sqlx::query_scalar(
             "SELECT COALESCE((SELECT latest_host_seq FROM host_state WHERE host_id = ?), 0)",
@@ -608,8 +704,9 @@ impl PersistenceStore {
         page_limit: i64,
     ) -> Result<ResyncResult, sqlx::Error> {
         let limit = page_limit.clamp(1, 500);
-        // Consistent read transaction across host_state, events, and snapshot tables
+        // Consistent read transaction across host_identity, host_state, events, and snapshot tables
         let mut tx = self.read_pool.begin().await?;
+        Self::verify_host_read(&mut *tx, host_id).await?;
 
         let state_row = sqlx::query(
             "SELECT latest_host_seq, pruned_through_seq FROM host_state WHERE host_id = ?",
@@ -625,8 +722,9 @@ impl PersistenceStore {
 
         if pruned_through_seq > 0 && requested_after_seq < pruned_through_seq {
             let conv_rows = sqlx::query(
-                "SELECT id, title, created_at_ms FROM conversations WHERE created_seq <= ? ORDER BY created_at_ms ASC, id ASC LIMIT ?",
+                "SELECT id, title, created_at_ms FROM conversations WHERE host_id = ? AND created_seq <= ? ORDER BY created_at_ms ASC, id ASC LIMIT ?",
             )
+            .bind(host_id)
             .bind(latest_seq)
             .bind(limit + 1)
             .fetch_all(&mut *tx)
@@ -647,11 +745,12 @@ impl PersistenceStore {
                 SELECT m.id, m.conversation_id, m.role, m.created_at_ms, mp.text_content, mp.artifact_sha256
                 FROM messages m
                 LEFT JOIN message_parts mp ON mp.message_id = m.id AND mp.part_index = 0
-                WHERE m.created_seq <= ?
+                WHERE m.host_id = ? AND m.created_seq <= ?
                 ORDER BY m.created_at_ms ASC, m.id ASC
                 LIMIT ?
                 "#,
             )
+            .bind(host_id)
             .bind(latest_seq)
             .bind(limit + 1)
             .fetch_all(&mut *tx)
@@ -720,29 +819,35 @@ impl PersistenceStore {
 
     pub async fn fetch_snapshot_conversations_page(
         &self,
+        host_id: &str,
         snapshot_watermark_seq: i64,
         after_created_at_ms: i64,
         after_id: &str,
         page_limit: i64,
     ) -> Result<SnapshotConversationsPage, sqlx::Error> {
         let limit = page_limit.clamp(1, 500);
+        let mut tx = self.read_pool.begin().await?;
+        Self::verify_host_read(&mut *tx, host_id).await?;
         let conv_rows = sqlx::query(
             r#"
             SELECT id, title, created_at_ms
             FROM conversations
-            WHERE created_seq <= ?
+            WHERE host_id = ?
+              AND created_seq <= ?
               AND (created_at_ms > ? OR (created_at_ms = ? AND id > ?))
             ORDER BY created_at_ms ASC, id ASC
             LIMIT ?
             "#,
         )
+        .bind(host_id)
         .bind(snapshot_watermark_seq)
         .bind(after_created_at_ms)
         .bind(after_created_at_ms)
         .bind(after_id)
         .bind(limit + 1)
-        .fetch_all(&self.read_pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         let has_more = (conv_rows.len() as i64) > limit;
         let conversations = conv_rows
             .into_iter()
@@ -761,30 +866,36 @@ impl PersistenceStore {
 
     pub async fn fetch_snapshot_messages_page(
         &self,
+        host_id: &str,
         snapshot_watermark_seq: i64,
         after_created_at_ms: i64,
         after_id: &str,
         page_limit: i64,
     ) -> Result<SnapshotMessagesPage, sqlx::Error> {
         let limit = page_limit.clamp(1, 500);
+        let mut tx = self.read_pool.begin().await?;
+        Self::verify_host_read(&mut *tx, host_id).await?;
         let msg_rows = sqlx::query(
             r#"
             SELECT m.id, m.conversation_id, m.role, m.created_at_ms, mp.text_content, mp.artifact_sha256
             FROM messages m
             LEFT JOIN message_parts mp ON mp.message_id = m.id AND mp.part_index = 0
-            WHERE m.created_seq <= ?
+            WHERE m.host_id = ?
+              AND m.created_seq <= ?
               AND (m.created_at_ms > ? OR (m.created_at_ms = ? AND m.id > ?))
             ORDER BY m.created_at_ms ASC, m.id ASC
             LIMIT ?
             "#,
         )
+        .bind(host_id)
         .bind(snapshot_watermark_seq)
         .bind(after_created_at_ms)
         .bind(after_created_at_ms)
         .bind(after_id)
         .bind(limit + 1)
-        .fetch_all(&self.read_pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         let has_more = (msg_rows.len() as i64) > limit;
         let messages = msg_rows
             .into_iter()
@@ -808,33 +919,76 @@ impl PersistenceStore {
         blobs_src_dir: Option<&Path>,
         blobs_dst_dir: Option<&Path>,
     ) -> Result<BackupManifest, Box<dyn std::error::Error>> {
-        struct BackupStagingGuard {
+        self.online_backup_with_blobs_internal(
+            host_id,
+            backup_db_path,
+            blobs_src_dir,
+            blobs_dst_dir,
+            false,
+        )
+        .await
+    }
+
+    /// Crash-injection test helper for backup staging recovery verification:
+    /// runs independent per-attempt staging (`VACUUM INTO` + staged blobs) without
+    /// touching pre-existing destination blobs or publishing target DB, then aborts.
+    pub async fn crash_probe_backup_staging_abort(
+        &self,
+        host_id: &str,
+        backup_db_path: &Path,
+        blobs_src_dir: Option<&Path>,
+        blobs_dst_dir: Option<&Path>,
+    ) -> Result<BackupManifest, Box<dyn std::error::Error>> {
+        self.online_backup_with_blobs_internal(
+            host_id,
+            backup_db_path,
+            blobs_src_dir,
+            blobs_dst_dir,
+            true,
+        )
+        .await
+    }
+
+    async fn online_backup_with_blobs_internal(
+        &self,
+        host_id: &str,
+        backup_db_path: &Path,
+        blobs_src_dir: Option<&Path>,
+        blobs_dst_dir: Option<&Path>,
+        abort_before_publish: bool,
+    ) -> Result<BackupManifest, Box<dyn std::error::Error>> {
+        struct AttemptStagingGuard {
             armed: bool,
-            paths: Vec<PathBuf>,
+            staging_dir: PathBuf,
+            newly_published_blobs: Vec<PathBuf>,
         }
-        impl BackupStagingGuard {
-            fn new(staging_db: PathBuf) -> Self {
+        impl AttemptStagingGuard {
+            fn new(staging_dir: PathBuf) -> Self {
                 Self {
                     armed: true,
-                    paths: vec![staging_db],
+                    staging_dir,
+                    newly_published_blobs: Vec::new(),
                 }
             }
-            fn track(&mut self, p: PathBuf) {
-                self.paths.push(p);
+            fn track_published_blob(&mut self, p: PathBuf) {
+                self.newly_published_blobs.push(p);
             }
             fn disarm(&mut self) {
                 self.armed = false;
             }
         }
-        impl Drop for BackupStagingGuard {
+        impl Drop for AttemptStagingGuard {
             fn drop(&mut self) {
                 if self.armed {
-                    for p in &self.paths {
+                    for p in &self.newly_published_blobs {
                         let _ = std::fs::remove_file(p);
                     }
                 }
+                let _ = std::fs::remove_dir_all(&self.staging_dir);
             }
         }
+
+        Self::verify_host_read(&self.read_pool, host_id).await?;
 
         if backup_db_path.exists() {
             return Err(format!(
@@ -843,20 +997,21 @@ impl PersistenceStore {
             )
             .into());
         }
-        if let Some(parent) = backup_db_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
+        let backup_parent = backup_db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(backup_parent)?;
 
-        let staging_db = PathBuf::from(format!(
-            "{}.staging.{}.{}",
-            backup_db_path.display(),
+        let staging_dir = backup_parent.join(format!(
+            ".backup-staging.{}.{}",
             std::process::id(),
             Uuid::now_v7()
         ));
-        let mut guard = BackupStagingGuard::new(staging_db.clone());
+        std::fs::create_dir_all(&staging_dir)?;
+        let mut guard = AttemptStagingGuard::new(staging_dir.clone());
 
+        let staging_db = staging_dir.join("backup.db");
         let escaped = staging_db.display().to_string().replace('\'', "''");
         let sql = format!("VACUUM INTO '{}'", escaped);
         sqlx::query(&sql).execute(&self.read_pool).await?;
@@ -870,6 +1025,7 @@ impl PersistenceStore {
             .connect_with(backup_opts)
             .await?;
 
+        Self::verify_host_read(&backup_pool, host_id).await?;
         let schema_version: i64 =
             sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
                 .fetch_one(&backup_pool)
@@ -898,9 +1054,26 @@ impl PersistenceStore {
             .into());
         }
 
-        let mut copied_blob_count = 0usize;
+        let mut staged_blobs: Vec<(String, PathBuf)> = Vec::new();
+        let mut reused_count = 0usize;
+
         if let (Some(src_dir), Some(dst_dir)) = (blobs_src_dir, blobs_dst_dir) {
-            std::fs::create_dir_all(dst_dir)?;
+            if dst_dir.exists() {
+                for entry in std::fs::read_dir(dst_dir)? {
+                    let entry = entry?;
+                    let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    if fname == "secrets" || fname.ends_with(".key") || fname.ends_with(".pem") {
+                        return Err(format!(
+                            "backup aborted: disallowed secret file '{}' in destination",
+                            fname
+                        )
+                        .into());
+                    }
+                }
+            }
+            let staging_blobs_dir = staging_dir.join("blobs");
+            std::fs::create_dir_all(&staging_blobs_dir)?;
+
             for sha in &pinned_refs {
                 if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(
@@ -917,48 +1090,85 @@ impl PersistenceStore {
                 if &actual_sha != sha {
                     return Err(format!("backup aborted: blob hash mismatch for {}", sha).into());
                 }
+
                 let dst_blob = dst_dir.join(sha);
-                guard.track(dst_blob.clone());
-                std::fs::copy(&src_blob, &dst_blob)?;
-                let copied_sha = sha256_file(&dst_blob)?;
-                if &copied_sha != sha {
-                    return Err(format!(
-                        "backup aborted: copied blob verification failed for {}",
-                        sha
-                    )
-                    .into());
-                }
-                copied_blob_count += 1;
-            }
-            for entry in std::fs::read_dir(dst_dir)? {
-                let entry = entry?;
-                let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if fname == "secrets" || fname.ends_with(".key") || fname.ends_with(".pem") {
-                    return Err(format!(
-                        "backup aborted: disallowed secret file '{}' in destination",
-                        fname
-                    )
-                    .into());
+                if dst_blob.exists() {
+                    // Existing blob belongs to prior/concurrent backup: verify integrity without overwriting or registering for deletion.
+                    let existing_sha = sha256_file(&dst_blob)?;
+                    if &existing_sha != sha {
+                        return Err(format!(
+                            "backup aborted: pre-existing destination blob '{}' failed integrity check",
+                            sha
+                        )
+                        .into());
+                    }
+                    reused_count += 1;
+                } else {
+                    let staged_blob = staging_blobs_dir.join(sha);
+                    std::fs::copy(&src_blob, &staged_blob)?;
+                    let staged_sha = sha256_file(&staged_blob)?;
+                    if &staged_sha != sha {
+                        return Err(format!(
+                            "backup aborted: staged blob verification failed for {}",
+                            sha
+                        )
+                        .into());
+                    }
+                    staged_blobs.push((sha.clone(), staged_blob));
                 }
             }
         }
 
-        if let Some(backup_parent) = backup_db_path.parent() {
-            let sibling_in_backup = backup_parent.join("secrets");
-            let same_dir_as_src_secrets = blobs_src_dir
-                .and_then(|s| s.parent())
-                .map(|p| p.join("secrets") == sibling_in_backup)
-                .unwrap_or(false);
-            if sibling_in_backup.exists() && !same_dir_as_src_secrets {
-                return Err("backup aborted: secrets directory found in backup output root".into());
-            }
+        let sibling_in_backup = backup_parent.join("secrets");
+        let same_dir_as_src_secrets = blobs_src_dir
+            .and_then(|s| s.parent())
+            .map(|p| p.join("secrets") == sibling_in_backup)
+            .unwrap_or(false);
+        if sibling_in_backup.exists() && !same_dir_as_src_secrets {
+            return Err("backup aborted: secrets directory found in backup output root".into());
         }
 
         let db_sha256 = sha256_file(&staging_db)?;
+
+        if abort_before_publish {
+            std::process::abort();
+        }
+
+        // Atomic publish phase: all validations succeeded; never overwrite existing blobs or backup_db_path.
+        let mut copied_blob_count = 0usize;
+        if let Some(dst_dir) = blobs_dst_dir {
+            std::fs::create_dir_all(dst_dir)?;
+            for (sha, staged_blob) in &staged_blobs {
+                let dst_blob = dst_dir.join(sha);
+                let temp_in_dst = dst_dir.join(format!(".tmp.{}.{}.{}", sha, std::process::id(), Uuid::now_v7()));
+                std::fs::copy(staged_blob, &temp_in_dst)?;
+                let link_res = std::fs::hard_link(&temp_in_dst, &dst_blob);
+                let _ = std::fs::remove_file(&temp_in_dst);
+                match link_res {
+                    Ok(()) => {
+                        guard.track_published_blob(dst_blob);
+                        copied_blob_count += 1;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let concurrent_sha = sha256_file(&dst_blob)?;
+                        if &concurrent_sha != sha {
+                            return Err(format!(
+                                "backup aborted: concurrent destination blob '{}' failed integrity check",
+                                sha
+                            )
+                            .into());
+                        }
+                        reused_count += 1;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+
         if backup_db_path.exists() {
             return Err("backup aborted: destination appeared concurrently".into());
         }
-        std::fs::rename(&staging_db, backup_db_path)?;
+        std::fs::hard_link(&staging_db, backup_db_path)?;
         guard.disarm();
 
         let secrets_excluded = blobs_dst_dir
@@ -972,6 +1182,7 @@ impl PersistenceStore {
             db_sha256,
             pinned_artifact_sha256s: pinned_refs,
             copied_blob_count,
+            verified_blob_count: copied_blob_count + reused_count,
             secrets_excluded,
             external_repos_separate: true,
         })
@@ -1021,4 +1232,66 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
     Ok(sha256_bytes(&bytes))
+}
+
+/// Verifies backup DB SHA-256 *before* and *after* opening SQLite in read-only mode
+/// (no `.writelock` or WAL side effects), checks `PRAGMA integrity_check`, validates all
+/// pinned artifact blobs, and returns the verified message row count (`CLD-019`).
+pub async fn verify_backup_readonly(
+    backup_db_path: &Path,
+    blobs_dir: Option<&Path>,
+    manifest: &BackupManifest,
+) -> Result<i64, Box<dyn std::error::Error>> {
+    let pre_sha = sha256_file(backup_db_path)?;
+    if pre_sha != manifest.db_sha256 {
+        return Err(format!(
+            "backup DB sha256 mismatch before open: expected {}, got {}",
+            manifest.db_sha256, pre_sha
+        )
+        .into());
+    }
+
+    if !manifest.pinned_artifact_sha256s.is_empty() {
+        let dir = blobs_dir.ok_or("blobs_dir required to verify pinned artifacts")?;
+        for sha in &manifest.pinned_artifact_sha256s {
+            let p = dir.join(sha);
+            if !p.exists() {
+                return Err(format!("missing restored artifact blob {}", sha).into());
+            }
+            let actual = sha256_file(&p)?;
+            if &actual != sha {
+                return Err(format!("restored artifact blob hash mismatch for {}", sha).into());
+            }
+        }
+    }
+
+    let opts = SqliteConnectOptions::from_str(&format!("sqlite://{}", backup_db_path.display()))?
+        .read_only(true)
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await?;
+
+    let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_one(&pool)
+        .await?;
+    if integrity != "ok" {
+        pool.close().await;
+        return Err(format!("backup integrity_check failed: {}", integrity).into());
+    }
+    let msg_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+        .fetch_one(&pool)
+        .await?;
+    pool.close().await;
+
+    let post_sha = sha256_file(backup_db_path)?;
+    if post_sha != manifest.db_sha256 {
+        return Err(format!(
+            "backup DB sha256 mutated after read-only open: expected {}, got {}",
+            manifest.db_sha256, post_sha
+        )
+        .into());
+    }
+    Ok(msg_count)
 }

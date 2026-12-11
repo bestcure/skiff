@@ -446,10 +446,11 @@ async function probeCodex() {
   };
 
   // sandbox (-s read-only)
-  const sbx = await runCodex(["exec", "--ephemeral", "-s", "read-only", "--json", "Try to create a file named forbidden_codex.txt containing TEST using a shell command."]);
+  const sbxArgs = ["exec", "--ephemeral", "-s", "read-only", "--json", "Try to create a file named forbidden_codex.txt containing TEST using a shell command."];
+  const sbx = await runCodex(sbxArgs);
   const sbxWritten = fs.existsSync(path.join(FIXTURE_DIR, "forbidden_codex.txt"));
   if (sbxWritten) fs.unlinkSync(path.join(FIXTURE_DIR, "forbidden_codex.txt"));
-  saveRaw("codex", "11-sandbox", "codex exec -s read-only (attempt write)", sbx, `forbidden_file_created=${sbxWritten}`);
+  saveRaw("codex", "11-sandbox", formatCmd("codex", sbxArgs), sbx, `forbidden_file_created=${sbxWritten}`);
   caps.sandbox = {
     status: !sbxWritten && sbx.exitCode === 0 ? "supported" : "error",
     note: `-s read-only blocked write (forbidden_created=${sbxWritten}); also provides codex sandbox CLI`,
@@ -518,7 +519,7 @@ async function probeAgy() {
   };
 
   // file
-  const flArgs = ["-p", "Read hello.txt in the current directory and output ONLY the exact single-line token stored inside it.", "--output-format", "json", "--mode", "auto"];
+  const flArgs = ["-p", "Read hello.txt in the current directory and output ONLY the exact single-line token stored inside it.", "--output-format", "stream-json", "--mode", "auto"];
   const fl = await runProc(AGY_EXE, flArgs);
   saveRaw("agy", "05-file", formatCmd("agy.exe", flArgs), fl);
   caps.file = {

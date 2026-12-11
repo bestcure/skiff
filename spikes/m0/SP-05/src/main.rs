@@ -1,5 +1,5 @@
 use sp05_sqlite_persistence::{
-    sha256_bytes, AppendMessageInput, PersistenceStore, ResyncResult,
+    sha256_bytes, verify_backup_readonly, AppendMessageInput, PersistenceStore, ResyncResult,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -22,6 +22,21 @@ async fn main() {
         let db_path = PathBuf::from(&args[2]);
         let mode = args[3].as_str();
         let store = PersistenceStore::open(&db_path, 4).await.expect("open");
+
+        if mode == "backup_staging_abort" {
+            let backup_path = PathBuf::from(&args[4]);
+            let blobs_src = PathBuf::from(&args[5]);
+            let blobs_dst = PathBuf::from(&args[6]);
+            let _ = store
+                .crash_probe_backup_staging_abort(
+                    "host-test",
+                    &backup_path,
+                    Some(&blobs_src),
+                    Some(&blobs_dst),
+                )
+                .await;
+            std::process::abort();
+        }
 
         let _ = store
             .append_message_atomic(
@@ -335,13 +350,11 @@ async fn main() {
         )
         .unwrap();
 
-        // Verify restored DB integrity + full 100% prune snapshot recovery
-        let restored = PersistenceStore::open(&backup_path, 2).await.expect("open backup");
-        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
-            .fetch_one(restored.read_pool())
+        // Verify restored DB hash + integrity in read-only mode BEFORE opening RW store (CLD-019)
+        let verified_count = verify_backup_readonly(&backup_path, Some(&blobs_dst), &manifest)
             .await
-            .expect("integrity");
-        assert_eq!(integrity, "ok");
+            .expect("verify backup readonly");
+        assert_eq!(verified_count, 10);
 
         // Prune ALL 10 events -> events table is completely empty, yet SnapshotRequired triggers cleanly
         let pruned = store.prune_events_through("host-sp05", 10).await.expect("prune all");

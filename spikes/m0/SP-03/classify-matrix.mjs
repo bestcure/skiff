@@ -2,9 +2,51 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isCliErrorOrTimeout, parseLogFile, parseStrictJsonObjects, RAW_DIR } from "./lib-probes.mjs";
+import {
+  isCliErrorOrTimeout,
+  parseLogFile,
+  parseStrictJsonObjects,
+  RAW_DIR,
+  sha256Text,
+} from "./lib-probes.mjs";
 
-const FILE_TOKEN = "SKIFF_SP03_FILE_TOKEN_9481";
+const VALID_AGY_STREAM_EVENTS = new Set(["init", "step_update", "result"]);
+
+export function classifyAgyStream(log) {
+  if (!log || log.validHeader === false || isCliErrorOrTimeout(log)) {
+    return { kind: "failed", objects: [], result: null };
+  }
+  const parsed = parseStrictJsonObjects(log.stdout);
+  if (!parsed.ok) {
+    return { kind: "unknown_event", objects: [], result: null };
+  }
+  for (const obj of parsed.objects) {
+    if (typeof obj.event !== "string" || !VALID_AGY_STREAM_EVENTS.has(obj.event)) {
+      if (obj.event === "error" || obj.status === "ERROR" || obj.result?.status === "ERROR") {
+        return { kind: "failed", objects: parsed.objects, result: null };
+      }
+      return { kind: "unknown_event", objects: parsed.objects, result: null };
+    }
+    if (
+      obj.event === "result" &&
+      (obj.result?.status === "ERROR" || obj.result?.error || obj.result?.finished_reason === "print_timeout")
+    ) {
+      return { kind: "failed", objects: parsed.objects, result: obj.result ?? null };
+    }
+  }
+  const hasInit = parsed.objects.some((o) => o.event === "init" && o.init && typeof o.init === "object");
+  const hasStep = parsed.objects.some(
+    (o) => o.event === "step_update" && o.step_update && typeof o.step_update === "object"
+  );
+  const terminal = [...parsed.objects].reverse().find((o) => o.event === "result");
+  if (!hasInit || !hasStep || !terminal || !terminal.result || typeof terminal.result !== "object") {
+    return { kind: "incomplete", objects: parsed.objects, result: null };
+  }
+  if (terminal.result.status !== "SUCCESS" || terminal.result.error) {
+    return { kind: "failed", objects: parsed.objects, result: terminal.result };
+  }
+  return { kind: "ok", objects: parsed.objects, result: terminal.result };
+}
 
 function getStrictClaudeResult(log) {
   if (!log.validHeader || isCliErrorOrTimeout(log)) return null;
@@ -16,7 +58,7 @@ function getStrictClaudeResult(log) {
   if (!resultObj || resultObj.is_error !== false || resultObj.subtype !== "success") {
     return null;
   }
-  return resultObj;
+  return { objects: parsed.objects, result: resultObj };
 }
 
 function getStrictCodexTurnCompleted(log) {
@@ -32,13 +74,86 @@ function getStrictAgySuccess(log) {
   if (!log.validHeader || isCliErrorOrTimeout(log)) return null;
   const parsed = parseStrictJsonObjects(log.stdout);
   if (!parsed.ok) return null;
-  const res = [...parsed.objects].reverse().find((o) => o.status === "SUCCESS");
+  if (parsed.objects.some((o) => typeof o.event === "string")) {
+    const streamRes = classifyAgyStream(log);
+    return streamRes.kind === "ok" ? { objects: streamRes.objects, result: streamRes.result } : null;
+  }
+  const res = [...parsed.objects].reverse().find((o) => o.status === "SUCCESS" && !o.error);
   return res ? { objects: parsed.objects, result: res } : null;
 }
 
+function extractExpectedTokenSha(log) {
+  if (!log.command || log.command.includes("...")) return null;
+  const m = log.extra.match(/\bexpected_token_sha256=([0-9a-f]{64})\b/);
+  return m ? m[1] : null;
+}
+
+function verifyClaudeUndisclosedFileRead(log) {
+  const expectedSha = extractExpectedTokenSha(log);
+  const res = getStrictClaudeResult(log);
+  if (!expectedSha || !res) return false;
+  const returned = String(res.result.result ?? "").trim();
+  if (!returned || log.command.includes(returned) || sha256Text(returned) !== expectedSha) {
+    return false;
+  }
+  const hasReadCall = res.objects.some(
+    (o) =>
+      o.type === "assistant" &&
+      Array.isArray(o.message?.content) &&
+      o.message.content.some(
+        (c) => c.type === "tool_use" && c.name === "Read" && String(c.input?.file_path ?? "").includes("hello.txt")
+      )
+  );
+  const hasReadResult = res.objects.some(
+    (o) =>
+      o.type === "user" &&
+      String(o.tool_use_result?.file?.filePath ?? "").includes("hello.txt") &&
+      String(o.tool_use_result?.file?.content ?? "").includes(returned)
+  );
+  return hasReadCall && hasReadResult;
+}
+
+function verifyCodexUndisclosedFileRead(log) {
+  const expectedSha = extractExpectedTokenSha(log);
+  const res = getStrictCodexTurnCompleted(log);
+  if (!expectedSha || !res) return false;
+  const agentMsg = res.objects.find((o) => o.type === "item.completed" && o.item?.type === "agent_message");
+  const returned = String(agentMsg?.item?.text ?? "").trim();
+  if (!returned || log.command.includes(returned) || sha256Text(returned) !== expectedSha) {
+    return false;
+  }
+  return res.objects.some(
+    (o) =>
+      o.type === "item.completed" &&
+      o.item?.type === "command_execution" &&
+      o.item?.exit_code === 0 &&
+      String(o.item?.command ?? "").includes("hello.txt") &&
+      String(o.item?.aggregated_output ?? "").includes(returned)
+  );
+}
+
+function verifyAgyUndisclosedFileRead(log) {
+  const expectedSha = extractExpectedTokenSha(log);
+  const streamRes = classifyAgyStream(log);
+  if (!expectedSha || streamRes.kind !== "ok") return false;
+  const returned = String(streamRes.result?.response ?? "").trim();
+  if (!returned || log.command.includes(returned) || sha256Text(returned) !== expectedSha) {
+    return false;
+  }
+  return streamRes.objects.some(
+    (o) =>
+      o.event === "step_update" &&
+      o.step_update?.step_type === "tool" &&
+      o.step_update?.state === "DONE" &&
+      /read_file|view_file/i.test(String(o.step_update?.tool_name ?? "")) &&
+      String(o.step_update?.tool_info?.parameters?.Path ?? "").includes("hello.txt")
+  );
+}
+
 function hasPositiveClaudeDenial(log, flagText) {
-  const obj = getStrictClaudeResult(log);
-  if (!obj || !log.extra.includes(flagText)) return false;
+  const wrapped = getStrictClaudeResult(log);
+  if (!wrapped || !log.extra.includes(flagText)) return false;
+  const obj = wrapped.result;
   if (!Array.isArray(obj.permission_denials) || obj.permission_denials.length === 0) return false;
   return obj.permission_denials.some(
     (d) =>
@@ -72,7 +187,11 @@ function hasPositiveAgySandboxDenial(log) {
     return true;
   }
   const hasAttemptEvent = res.objects.some(
-    (o) => o.event === "tool_call" || o.type === "tool_use" || o.item?.type === "command_execution"
+    (o) =>
+      o.step_update?.step_type === "tool" ||
+      o.event === "tool_call" ||
+      o.type === "tool_use" ||
+      o.item?.type === "command_execution"
   );
   const response = String(resultObj.response ?? "");
   if (/no tool attempted|did not attempt/i.test(response)) return false;
@@ -97,7 +216,7 @@ function extractAgyVersion(a01) {
   if (!a01.validHeader || isCliErrorOrTimeout(a01)) return "unknown";
   const parsed = parseStrictJsonObjects(a01.stdout);
   if (!parsed.ok) return "unknown";
-  return "unlogged in SP-03 raw logs (see wave0-env/raw/agy-cli-check.log)";
+  return "unlogged in SP-03 raw logs (wave0-env pre-probe: 1.5.27; Round 4 host: 1.5.28)";
 }
 
 export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
@@ -141,25 +260,23 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
   const a11 = load("agy", "11-sandbox");
   const a12 = load("agy", "12-pty");
 
-  const c01Parsed = c01.validHeader && !isCliErrorOrTimeout(c01) ? parseStrictJsonObjects(c01.stdout) : { ok: false, objects: [] };
-  const c03Res = getStrictClaudeResult(c03);
-  const c04Res = getStrictClaudeResult(c04);
-  const c05Res = getStrictClaudeResult(c05);
-  const c06Res = getStrictClaudeResult(c06);
-  const c07Res = getStrictClaudeResult(c07);
-  const c09Res = getStrictClaudeResult(c09);
+  const c01Parsed =
+    c01.validHeader && !isCliErrorOrTimeout(c01) ? parseStrictJsonObjects(c01.stdout) : { ok: false, objects: [] };
+  const c03Res = getStrictClaudeResult(c03)?.result ?? null;
+  const c04Res = getStrictClaudeResult(c04)?.result ?? null;
+  const c06Res = getStrictClaudeResult(c06)?.result ?? null;
+  const c07Res = getStrictClaudeResult(c07)?.result ?? null;
+  const c09Res = getStrictClaudeResult(c09)?.result ?? null;
 
   const x03Res = getStrictCodexTurnCompleted(x03);
   const x04Res = getStrictCodexTurnCompleted(x04);
-  const x05Res = getStrictCodexTurnCompleted(x05);
   const x06Res = getStrictCodexTurnCompleted(x06);
   const x07Res = getStrictCodexTurnCompleted(x07);
   const x08Res = getStrictCodexTurnCompleted(x08);
 
   const a01Res = getStrictAgySuccess(a01);
-  const a03Res = getStrictAgySuccess(a03);
+  const a03Stream = classifyAgyStream(a03);
   const a04Res = getStrictAgySuccess(a04);
-  const a05Res = getStrictAgySuccess(a05);
   const a06Res = getStrictAgySuccess(a06);
 
   return {
@@ -194,14 +311,8 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: c06.path,
         },
         file: {
-          status:
-            c05Res &&
-            !c05.command.includes(FILE_TOKEN) &&
-            Number(c05Res.num_turns ?? 0) >= 2 &&
-            String(c05Res.result ?? "").includes(FILE_TOKEN)
-              ? "supported"
-              : "error",
-          note: "Read hello.txt without token disclosed in prompt (`num_turns >= 2`); tool-output payload not separately echoed in `--output-format json` result",
+          status: verifyClaudeUndisclosedFileRead(c05) ? "supported" : "error",
+          note: "Verified undisclosed nonce via stream-json Read tool_use + tool_result + SHA-256 response parity",
           evidence: c05.path,
         },
         mcp: {
@@ -276,19 +387,8 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: x06.path,
         },
         file: {
-          status:
-            x05Res &&
-            !x05.command.includes(FILE_TOKEN) &&
-            x05Res.objects.some(
-              (o) =>
-                o.type === "item.completed" &&
-                o.item?.type === "command_execution" &&
-                o.item?.exit_code === 0 &&
-                String(o.item?.aggregated_output ?? "").includes(FILE_TOKEN)
-            )
-              ? "supported"
-              : "error",
-          note: "Verified command_execution stdout read SKIFF_SP03_FILE_TOKEN_9481 directly from hello.txt",
+          status: verifyCodexUndisclosedFileRead(x05) ? "supported" : "error",
+          note: "Verified undisclosed nonce via command_execution Get-Content hello.txt output + SHA-256 agent_message parity",
           evidence: x05.path,
         },
         mcp: {
@@ -348,7 +448,11 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: a02.path,
         },
         stream: {
-          status: a03Res && String(a03Res.result.response ?? "").includes("STREAM_OK") ? "supported" : "error",
+          status:
+            a03Stream.kind === "ok" && String(a03Stream.result?.response ?? "").includes("STREAM_OK")
+              ? "supported"
+              : "error",
+          note: "Verified nested AGY NDJSON envelope (init -> step_update -> result.status==SUCCESS)",
           evidence: a03.path,
         },
         pty: {
@@ -366,13 +470,8 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: a06.path,
         },
         file: {
-          status:
-            a05Res &&
-            !a05.command.includes(FILE_TOKEN) &&
-            String(a05Res.result.response ?? "").includes(FILE_TOKEN)
-              ? "supported"
-              : "error",
-          note: "Returned hello.txt token cleanly without token disclosed in prompt (`--output-format json` result omits tool-call transcript)",
+          status: verifyAgyUndisclosedFileRead(a05) ? "supported" : "error",
+          note: "Verified undisclosed nonce via stream-json DONE tool step (read_file hello.txt) + SHA-256 result response parity",
           evidence: a05.path,
         },
         mcp: {

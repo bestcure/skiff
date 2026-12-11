@@ -1,8 +1,13 @@
 #!/usr/bin/env node
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+export function sha256Text(text) {
+  return crypto.createHash("sha256").update(String(text), "utf8").digest("hex");
+}
 
 export const SP03_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const FIXTURE_DIR = path.join(SP03_DIR, "tmp", "fixture");
@@ -159,5 +164,6 @@ export function isCliErrorOrTimeout(log) {
   if (/"finished_reason"\s*:\s*"print_timeout"/i.test(log.stdout)) return true;
   if (/"is_error"\s*:\s*true/i.test(log.stdout)) return true;
   if (/"subtype"\s*:\s*"error_[^"]*"/i.test(log.stdout)) return true;
+  if (/"event"\s*:\s*"error"/i.test(log.stdout)) return true;
   return false;
 }

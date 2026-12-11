@@ -1,12 +1,14 @@
 param(
-    [string]$TargetDir = ""
+    [string]$TargetDir = "",
+    [string]$RawDir = "",
+    [string]$TmpDir = ""
 )
 
 $ErrorActionPreference = "Stop"
 $spRoot = $PSScriptRoot
 $repoRoot = (Resolve-Path (Join-Path $spRoot "..\..\..")).Path
-$rawDir = Join-Path $spRoot "raw"
-$tmpDir = Join-Path $spRoot "tmp"
+$rawDir = if ($RawDir) { $RawDir } else { Join-Path $spRoot "raw" }
+$tmpDir = if ($TmpDir) { $TmpDir } else { Join-Path $spRoot "tmp" }
 New-Item -ItemType Directory -Force -Path $rawDir, $tmpDir | Out-Null
 
 $msvcScript = Join-Path $repoRoot "scripts\env-msvc.ps1"
@@ -198,9 +200,10 @@ try {
 }
 finally {
     Stop-OwnedProcesses
-    [System.IO.File]::WriteAllText((Join-Path $rawDir "lifecycle.log"), ($lifecycleLog -join "`n"), [System.Text.UTF8Encoding]::new($false))
-    [System.IO.File]::WriteAllText((Join-Path $rawDir "reattach.log"), ($reattachLog -join "`n"), [System.Text.UTF8Encoding]::new($false))
-    [System.IO.File]::WriteAllText((Join-Path $rawDir "crash-restart.log"), ($crashLog -join "`n"), [System.Text.UTF8Encoding]::new($false))
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText((Join-Path $rawDir "lifecycle.log"), (($lifecycleLog -join "`n") -replace "`r`n","`n"), $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $rawDir "reattach.log"), (($reattachLog -join "`n") -replace "`r`n","`n"), $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $rawDir "crash-restart.log"), (($crashLog -join "`n") -replace "`r`n","`n"), $utf8NoBom)
 }
 
 Write-Output "SP-01 ALL SCENARIOS PASSED"

@@ -1,10 +1,10 @@
 COMMAND: cargo test --manifest-path spikes/m0/SP-05/Cargo.toml --test persistence_tests crash_abort_atomicity_and_wal_recovery -- --nocapture
 EXIT_CODE: 0
-cargo :     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.80s
+cargo :     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
 At line:11 char:9
 + $cOut = cargo test --manifest-path '<REPO_ROOT>\spikes\m0\ ...
 +         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (    Finished `t...get(s) in 0.80s:String) [], RemoteException
+    + CategoryInfo          : NotSpecified: (    Finished `t...get(s) in 0.61s:String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
      Running tests\persistence_tests.rs (spikes\m0\SP-05\target\debug\build\sp05-sqlite-persistence/5de432bcc9bd4d18\ou
@@ -13,5 +13,5 @@ t\persistence_tests-5de432bcc9bd4d18.exe)
 running 1 test
 test crash_abort_atomicity_and_wal_recovery ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 7.29s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 8.80s
 

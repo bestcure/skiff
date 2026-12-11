@@ -4,167 +4,167 @@
     {
       "label": "exact_kr_word",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 2.785,
+      "like_p50_ms": 2.674,
       "query": "환경에서",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 0.659,
+      "trigram_p50_ms": 0.553,
       "unicode61_hits": 625,
-      "unicode61_p50_ms": 0.522
+      "unicode61_p50_ms": 0.467
     },
     {
       "label": "compound_kr_full",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 2.57,
+      "like_p50_ms": 2.463,
       "query": "배포파이프라인",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 0.871,
+      "trigram_p50_ms": 0.839,
       "unicode61_hits": 0,
-      "unicode61_p50_ms": 0.107
+      "unicode61_p50_ms": 0.115
     },
     {
       "label": "compound_kr_partial",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 2.985,
+      "like_p50_ms": 2.814,
       "query": "파이프라인",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 0.666,
+      "trigram_p50_ms": 0.609,
       "unicode61_hits": 0,
-      "unicode61_p50_ms": 0.142
+      "unicode61_p50_ms": 0.118
     },
     {
       "label": "compound_kr_partial_2",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 2.918,
+      "like_p50_ms": 2.726,
       "query": "핸들링",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 0.473,
+      "trigram_p50_ms": 0.475,
       "unicode61_hits": 0,
-      "unicode61_p50_ms": 0.16
+      "unicode61_p50_ms": 0.133
     },
     {
       "label": "compound_kr_partial_3",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 2.973,
+      "like_p50_ms": 2.816,
       "query": "워크트리",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 0.669,
+      "trigram_p50_ms": 0.625,
       "unicode61_hits": 625,
-      "unicode61_p50_ms": 0.491
+      "unicode61_p50_ms": 0.456
     },
     {
       "label": "mixed_kr_en_phrase",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 2.813,
+      "like_p50_ms": 1.89,
       "query": "SQLite WAL",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 1.203,
+      "trigram_p50_ms": 1.134,
       "unicode61_hits": 625,
-      "unicode61_p50_ms": 0.637
+      "unicode61_p50_ms": 0.493
     },
     {
       "label": "code_symbol",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 2.993,
+      "like_p50_ms": 3.029,
       "query": "AuthService",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 1.105,
+      "trigram_p50_ms": 1.472,
       "unicode61_hits": 625,
-      "unicode61_p50_ms": 0.483
+      "unicode61_p50_ms": 0.525
     },
     {
       "label": "code_snake",
       "like_ground_truth_hits": 5000,
-      "like_p50_ms": 5.75,
+      "like_p50_ms": 6.477,
       "query": "skiff_core",
       "trigram_exact_set_match": true,
       "trigram_hits": 5000,
-      "trigram_p50_ms": 7.447,
+      "trigram_p50_ms": 7.999,
       "unicode61_hits": 5000,
-      "unicode61_p50_ms": 4.026
+      "unicode61_p50_ms": 4.379
     },
     {
       "label": "kr_ime_phrase",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 2.018,
+      "like_p50_ms": 3.094,
       "query": "한국어 IME",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 0.973,
+      "trigram_p50_ms": 1.232,
       "unicode61_hits": 625,
-      "unicode61_p50_ms": 0.617
+      "unicode61_p50_ms": 0.873
     },
     {
       "label": "kr_partial_4",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 2.886,
+      "like_p50_ms": 3.36,
       "query": "스크롤",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 0.462,
+      "trigram_p50_ms": 0.458,
       "unicode61_hits": 625,
-      "unicode61_p50_ms": 0.499
+      "unicode61_p50_ms": 0.656
     },
     {
       "label": "kr_partial_5",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 2.725,
+      "like_p50_ms": 2.845,
       "query": "재시도",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 0.446,
+      "trigram_p50_ms": 0.484,
       "unicode61_hits": 625,
-      "unicode61_p50_ms": 0.485
+      "unicode61_p50_ms": 0.629
     },
     {
       "label": "kr_partial_6",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 3.036,
+      "like_p50_ms": 2.98,
       "query": "인스펙터",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 0.632,
+      "trigram_p50_ms": 0.597,
       "unicode61_hits": 625,
-      "unicode61_p50_ms": 0.482
+      "unicode61_p50_ms": 0.509
     },
     {
       "label": "hex_sha",
       "like_ground_truth_hits": 1,
-      "like_p50_ms": 2.167,
+      "like_p50_ms": 2.093,
       "query": "a8f3e9d0100",
       "trigram_exact_set_match": true,
       "trigram_hits": 1,
-      "trigram_p50_ms": 0.865,
+      "trigram_p50_ms": 0.811,
       "unicode61_hits": 1,
-      "unicode61_p50_ms": 0.148
+      "unicode61_p50_ms": 0.137
     },
     {
       "label": "kr_suffix",
       "like_ground_truth_hits": 625,
-      "like_p50_ms": 2.887,
+      "like_p50_ms": 2.571,
       "query": "최적화",
       "trigram_exact_set_match": true,
       "trigram_hits": 625,
-      "trigram_p50_ms": 0.527,
+      "trigram_p50_ms": 0.458,
       "unicode61_hits": 625,
-      "unicode61_p50_ms": 0.537
+      "unicode61_p50_ms": 0.427
     },
     {
       "label": "kr_partial_7",
       "like_ground_truth_hits": 1250,
-      "like_p50_ms": 2.974,
+      "like_p50_ms": 3.3,
       "query": "의존성",
       "trigram_exact_set_match": true,
       "trigram_hits": 1250,
-      "trigram_p50_ms": 0.855,
+      "trigram_p50_ms": 0.827,
       "unicode61_hits": 1250,
-      "unicode61_p50_ms": 0.816
+      "unicode61_p50_ms": 0.907
     }
   ],
   "query_count": 15,
@@ -191,19 +191,19 @@
   ],
   "summary_ms": {
     "like_scan": {
-      "p50": 2.8148999999999997,
-      "p95": 5.4064,
-      "p99": 6.6271
+      "p50": 2.8163,
+      "p95": 5.9558,
+      "p99": 8.486799999999999
     },
     "trigram": {
-      "p50": 0.7258,
-      "p95": 7.2653,
-      "p99": 8.0726
+      "p50": 0.6967,
+      "p95": 6.755,
+      "p99": 8.9353
     },
     "unicode61": {
-      "p50": 0.4845,
-      "p95": 3.7129,
-      "p99": 4.737299999999999
+      "p50": 0.4849,
+      "p95": 4.1166,
+      "p99": 5.795
     }
   }
 }
