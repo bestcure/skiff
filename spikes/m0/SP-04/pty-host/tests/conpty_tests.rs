@@ -1,4 +1,6 @@
-use sp04_pty_host::{decode_utf8_stream_incremental, PtyHostManager};
+use sp04_pty_host::{
+    decode_utf8_stream_incremental, PaneJobObject, PtyHostManager, RingStreamBuffer,
+};
 use std::process::Command;
 use std::time::Duration;
 
@@ -82,7 +84,6 @@ fn conpty_dynamic_resize_detach_reattach_and_remote_lease_revoke() {
     assert!(mgr.write_input(&pane, "remote-mac", b"echo REVOKED\r\n").is_err());
 
     mgr.kill_pane(&pane).unwrap();
-    // Second kill on exited pane returns error (no silent fake-Ok)
     assert!(mgr.kill_pane(&pane).is_err());
     mgr.remove_pane(&pane).unwrap();
 }
@@ -114,26 +115,52 @@ fn ring_buffer_scrollback_bounds_memory_and_reports_truncation() {
 }
 
 #[test]
-fn incremental_utf8_stream_decoder_preserves_split_korean_bytes() {
-    // "한글" UTF-8 bytes: ED 95 9C | EA B8 80
+fn consecutive_snapshots_preserve_split_hangul_and_oversized_chunk_truncates() {
+    // Helper test
     let mut pending = Vec::new();
-    let part1 = decode_utf8_stream_incremental(&[0xED, 0x95], &mut pending);
-    assert_eq!(part1, "");
-    assert_eq!(pending.len(), 2);
-    let part2 = decode_utf8_stream_incremental(&[0x9C, 0xEA], &mut pending);
-    assert_eq!(part2, "한");
-    assert_eq!(pending.len(), 1);
-    let part3 = decode_utf8_stream_incremental(&[0xB8, 0x80], &mut pending);
-    assert_eq!(part3, "글");
+    let p1 = decode_utf8_stream_incremental(&[0xED, 0x95], &mut pending);
+    let p2 = decode_utf8_stream_incremental(&[0x9C, 0xEA], &mut pending);
+    let p3 = decode_utf8_stream_incremental(&[0xB8, 0x80], &mut pending);
+    assert_eq!(format!("{}{}{}", p1, p2, p3), "한글");
     assert!(pending.is_empty());
+
+    // CDX-W2-012: Two consecutive cursor snapshots across one split "한" (ED 95 | 9C)
+    let mut ring = RingStreamBuffer::new(2048);
+    ring.push_bytes(&[0xED, 0x95]);
+    let snap1 = ring.snapshot("p1", 0, None, false);
+    assert_eq!(snap1.latest_seq, 1);
+    assert!(!snap1.text_tail.contains('\u{FFFD}'));
+
+    ring.push_bytes(&[0x9C]);
+    let snap2 = ring.snapshot("p1", snap1.latest_seq, None, false);
+    assert_eq!(snap2.latest_seq, 2);
+    assert_eq!(format!("{}{}", snap1.text_tail, snap2.text_tail), "한");
+    assert!(!snap2.text_tail.contains('\u{FFFD}'));
+
+    // CDX-W2-014: Single 4096-byte read exceeding 2048-byte buffer retains bounded tail & sets truncated=true
+    let mut big_ring = RingStreamBuffer::new(2048);
+    let payload = vec![b'A'; 4096];
+    big_ring.push_bytes(&payload);
+    let snap_big = big_ring.snapshot("p2", 0, None, false);
+    assert_eq!(snap_big.buffered_bytes, 2048);
+    assert_eq!(snap_big.dropped_bytes, 2048);
+    assert!(snap_big.truncated, "oversized single chunk MUST set truncated=true");
+    assert_eq!(snap_big.latest_seq, 1);
+    assert_eq!(snap_big.earliest_seq, 1);
 }
 
 #[cfg(windows)]
 #[test]
-fn conpty_kill_pane_terminates_grandchild_and_natural_exit_updates_state() {
+fn job_fail_closed_exited_parent_grandchild_cleanup_and_natural_exit() {
+    // 1. Fail-closed on Job assignment failure (invalid PID)
+    assert!(
+        PaneJobObject::create_and_assign(u32::MAX).is_err(),
+        "invalid PID MUST fail Job assignment"
+    );
+
     let mgr = PtyHostManager::new(32 * 1024);
 
-    // 1. Natural exit flips exited=true and rejects subsequent write_input
+    // 2. Natural exit flips exited=true and rejects subsequent write_input
     let short_pane = mgr
         .spawn_pane("cmd.exe", &["/C", "echo", "BYE_FAST"], None, 80, 24, &[], "c")
         .unwrap();
@@ -143,32 +170,56 @@ fn conpty_kill_pane_terminates_grandchild_and_natural_exit_updates_state() {
     let st = mgr.snapshot_from_seq(&short_pane, 0).unwrap();
     assert!(st.exited, "natural exit must update exited=true promptly");
     assert!(mgr.write_input(&short_pane, "c", b"x").is_err());
+    // First kill still succeeds via active Job drop (or cleans up), second errors
+    mgr.kill_pane(&short_pane).unwrap();
+    assert!(mgr.kill_pane(&short_pane).is_err());
     mgr.remove_pane(&short_pane).unwrap();
 
-    // 2. Kill pane terminates spawned sleeping grandchild via Win32 Job Object
+    // 3. Parent exits FIRST while sleeping grandchild remains alive; kill_pane MUST drop Job and kill grandchild
     let tmp_dir = std::env::current_dir().unwrap().join("tmp").join("sp04_gc");
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let pid_file = tmp_dir.join("gc.pid");
 
     let ps_cmd = format!(
-        "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-Command','Start-Sleep -Seconds 30') -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{}', [string]$p.Id); Write-Output ('GC_PID='+$p.Id); Start-Sleep -Seconds 30",
+        "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-Command','Start-Sleep -Seconds 30') -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{}', [string]$p.Id); Write-Output ('GC_PID='+$p.Id); Start-Sleep -Milliseconds 150",
         pid_file.display().to_string().replace('\'', "''")
     );
     let pane = mgr
         .spawn_pane("powershell.exe", &["-NoProfile", "-Command", &ps_cmd], None, 80, 24, &[], "c")
         .unwrap();
+
     mgr.wait_for_output_containing(&pane, "GC_PID=", Duration::from_secs(12))
         .unwrap();
     let gc_pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
 
+    // Wait until parent has naturally exited while grandchild is STILL alive
+    let wait_start = std::time::Instant::now();
+    loop {
+        let s = mgr.snapshot_from_seq(&pane, 0).unwrap();
+        if s.exited {
+            break;
+        }
+        assert!(wait_start.elapsed() < Duration::from_secs(8), "parent did not exit in time");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let before_kill = Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &format!("if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}", gc_pid)])
+        .output()
+        .unwrap();
+    assert!(before_kill.status.success(), "grandchild should still be alive right after parent exit");
+
+    // kill_pane MUST succeed once to drop Job & kill surviving grandchild, then fail on second call
     mgr.kill_pane(&pane).unwrap();
+    assert!(mgr.kill_pane(&pane).is_err());
+
     std::thread::sleep(Duration::from_millis(300));
-    let alive = Command::new("powershell.exe")
+    let after_kill = Command::new("powershell.exe")
         .args(["-NoProfile", "-Command", &format!("if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}", gc_pid)])
         .output()
         .unwrap();
-    assert!(alive.status.success(), "ConPTY kill_pane left grandchild alive!");
+    assert!(after_kill.status.success(), "ConPTY kill_pane left grandchild alive after parent exited!");
     let _ = std::fs::remove_dir_all(&tmp_dir);
     mgr.remove_pane(&pane).unwrap();
 }

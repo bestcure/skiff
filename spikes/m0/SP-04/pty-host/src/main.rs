@@ -59,7 +59,6 @@ fn probe_one_cli(name: &str, prog: &str, args: &[&str], wait_ms: u64) -> CliConp
     let snap = mgr.snapshot_from_seq(&pane_id, 0).unwrap();
     let (process_tree_kill_ok, kill_error) = match mgr.kill_pane(&pane_id) {
         Ok(()) => (true, None),
-        Err(e) if e.starts_with("pane_already_exited") => (true, None),
         Err(e) => (false, Some(e)),
     };
     let _ = mgr.remove_pane(&pane_id);

@@ -144,15 +144,16 @@ fn create_skewed_merge_repo(repo_dir: &Path) -> usize {
 
         for cycle in 0..300i64 {
             let cycle_base = base_ts + (cycle + 1) * 100;
-            // Create 4 feature commits on refs/heads/feat with interleaved timestamps
+            // Create 4 feature commits on refs/heads/feat with intentionally skewed future/past clocks
             let mut feat_tip = main_tip;
+            let feat_offset = if cycle % 2 == 0 { 600 } else { -600 };
             for f in 0..4i64 {
                 writeln!(stdin, "commit refs/heads/feat").unwrap();
                 writeln!(stdin, "mark :{}", mark).unwrap();
                 writeln!(
                     stdin,
                     "committer Skiff Bench <bench@skiff.local> {} +0900",
-                    cycle_base + f * 3 + 1
+                    cycle_base + feat_offset + f * 3 + 1
                 )
                 .unwrap();
                 let msg = format!("feat-{}-{}", cycle, f);
@@ -360,7 +361,18 @@ async fn main() {
             m_cli_oids = v;
         }
     });
+    let m_cli_default_oids = git_cli_revlist_oids(&merge_repo, &[], 500).unwrap();
+    let skewed_default_diverges = m_cli_default_oids != m_cli_oids;
+    assert!(
+        skewed_default_diverges,
+        "Skewed merge fixture must distinguish default CLI rev-list from --date-order"
+    );
+
     let skewed_exact_order_eq = m_g2_oids == m_cli_oids;
+    assert!(
+        skewed_exact_order_eq,
+        "Skewed merge top-500 commit ORDER must strictly match between git2 TOPOLOGICAL|TIME and CLI --date-order"
+    );
     let skewed_set_g2: HashSet<&String> = m_g2_oids.iter().collect();
     let skewed_set_cli: HashSet<&String> = m_cli_oids.iter().collect();
     let skewed_set_eq = skewed_set_g2 == skewed_set_cli;
@@ -472,7 +484,15 @@ async fn main() {
     });
 
     // Offline / non-existent remote failure check (must error cleanly with GIT_TERMINAL_PROMPT=0, zero panic)
-    let auth_fail_res = fetch_noninteractive(&repos[0].1, "file:///<TEMP_DIR>/does_not_exist_sp10.git");
+    let missing_remote_url = format!(
+        "file:///{}",
+        tmp_dir
+            .join("nonexistent-sp10-remote.git")
+            .display()
+            .to_string()
+            .replace('\\', "/")
+    );
+    let auth_fail_res = fetch_noninteractive(&repos[0].1, &missing_remote_url);
     assert!(auth_fail_res.is_err(), "missing remote fetch MUST return Err");
 
     // Bounded max-2 concurrent fetch across all 50 repos (no unwrap on exit code)
@@ -526,46 +546,48 @@ async fn main() {
         "worktree_clean_remove_without_force_ok": true,
         "worktree_dirty_guard_verified": true,
         "fetch_failure_handled_gracefully": auth_fail_res.unwrap_err(),
+        "measurement_note": "first_iter denotes iteration 0 after fixture creation in the same process (warm OS cache), not cold OS reboot cache.",
         "parity_assertions": {
             "linear_100k_sort_none_500_oid_exact_eq": true,
             "linear_100k_topo_time_vs_date_order_500_oid_exact_eq": true,
+            "skewed_merge_default_vs_date_order_diverges": skewed_default_diverges,
             "skewed_merge_topo_time_vs_date_order_500_oid_exact_order_eq": skewed_exact_order_eq,
             "skewed_merge_topo_time_vs_date_order_500_oid_set_eq": skewed_set_eq
         },
         "linear_100k_sort_none_first_500_ms": {
-            "git2_cold": round3(g2_none_cold),
+            "git2_first_iter": round3(g2_none_cold),
             "git2_warm_p50": round3(percentile(&g2_none_warm, 0.50)),
-            "cli_cold": round3(cli_none_cold),
+            "cli_first_iter": round3(cli_none_cold),
             "cli_warm_p50": round3(percentile(&cli_none_warm, 0.50)),
         },
         "linear_100k_ordered_dag_first_500_ms": {
-            "git2_topo_time_cold": round3(g2_topo_cold),
+            "git2_topo_time_first_iter": round3(g2_topo_cold),
             "git2_topo_time_warm_p50": round3(percentile(&g2_topo_warm, 0.50)),
-            "cli_date_order_no_cg_cold": round3(cli_date_cold),
+            "cli_date_order_no_cg_first_iter": round3(cli_date_cold),
             "cli_date_order_no_cg_warm_p50": round3(percentile(&cli_date_warm, 0.50)),
             "commit_graph_write_ms": round3(commit_graph_write_ms),
-            "cli_date_order_with_cg_cold": round3(cli_cg_date_cold),
+            "cli_date_order_with_cg_first_iter": round3(cli_cg_date_cold),
             "cli_date_order_with_cg_warm_p50": round3(percentile(&cli_cg_date_warm, 0.50)),
         },
         "linear_100k_full_count_ms": {
-            "git2_cold": round3(g2_full_cold),
+            "git2_first_iter": round3(g2_full_cold),
             "git2_warm_p50": round3(percentile(&g2_full_warm, 0.50)),
-            "cli_no_cg_cold": round3(cli_full_cold),
+            "cli_no_cg_first_iter": round3(cli_full_cold),
             "cli_no_cg_warm_p50": round3(percentile(&cli_full_warm, 0.50)),
-            "cli_with_cg_cold": round3(cli_cg_full_cold),
+            "cli_with_cg_first_iter": round3(cli_cg_full_cold),
             "cli_with_cg_warm_p50": round3(percentile(&cli_cg_full_warm, 0.50)),
         },
         "skewed_merge_first_500_ms": {
-            "git2_topo_time_cold": round3(m_g2_cold),
+            "git2_topo_time_first_iter": round3(m_g2_cold),
             "git2_topo_time_warm_p50": round3(percentile(&m_g2_warm, 0.50)),
-            "cli_date_order_cold": round3(m_cli_cold),
+            "cli_date_order_first_iter": round3(m_cli_cold),
             "cli_date_order_warm_p50": round3(percentile(&m_cli_warm, 0.50)),
         },
         "workspace_50_repos_status_scan_ms": {
             "dirty_repo_count": 10,
-            "git2_cold": round3(g2_scan_cold),
+            "git2_first_iter": round3(g2_scan_cold),
             "git2_warm_p50": round3(percentile(&g2_scan_warm, 0.50)),
-            "cli_cold": round3(cli_scan_cold),
+            "cli_first_iter": round3(cli_scan_cold),
             "cli_warm_p50": round3(percentile(&cli_scan_warm, 0.50)),
         },
         "bounded_50_repo_fetch": {

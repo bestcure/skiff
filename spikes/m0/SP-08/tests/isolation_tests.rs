@@ -6,7 +6,11 @@ use std::path::PathBuf;
 use std::process::Command;
 
 #[cfg(windows)]
-use sp08_os_isolation::{open_confined_readonly_file, KillOnCloseJob};
+use sp08_os_isolation::{
+    open_confined_readonly_file, open_confined_write_file, KillOnCloseJob,
+};
+#[cfg(windows)]
+use std::io::Write;
 
 #[test]
 fn path_traversal_relative_cwd_bypass_hardlink_reparse_and_secrets_blocked() {
@@ -39,8 +43,19 @@ fn path_traversal_relative_cwd_bypass_hardlink_reparse_and_secrets_blocked() {
         .join("host_secret.txt");
     assert!(resolve_confined_worktree_path(&worktree, Some(&secrets), &rel_existing_escape).is_err());
 
-    // Extended secret patterns (.env, .env.local, id_rsa, credentials.json, .pfx, .key, .pem)
-    for sec_name in [".env", ".env.production", "id_rsa", "credentials.json", "cert.pfx", "leaked.pem"] {
+    // Extended secret patterns (.env, .env.local, id_rsa, id_ecdsa, .npmrc, .git-credentials, credentials.json, .pfx, .p12, .pem)
+    for sec_name in [
+        ".env",
+        ".env.production",
+        "id_rsa",
+        "id_ecdsa",
+        ".npmrc",
+        ".git-credentials",
+        "credentials.json",
+        "cert.pfx",
+        "bundle.p12",
+        "leaked.pem",
+    ] {
         let p = worktree.join(sec_name);
         std::fs::write(&p, b"SECRET").unwrap();
         let err = resolve_confined_worktree_path(&worktree, Some(&secrets), &p)
@@ -71,7 +86,7 @@ fn path_traversal_relative_cwd_bypass_hardlink_reparse_and_secrets_blocked() {
         .expect_err("NTFS junction pointing outside worktree MUST be blocked");
         assert!(err.contains("path_escape_blocked"));
 
-        // Handle-based confined open rejects NTFS hardlink pointing to outside secret!
+        // P6 & P7: Handle-based read & write reject NTFS hardlink to outside secret WITHOUT truncating outside target!
         let hardlink_inside = worktree.join("hardlinked_secret.txt");
         let hl = Command::new("cmd")
             .args([
@@ -84,15 +99,83 @@ fn path_traversal_relative_cwd_bypass_hardlink_reparse_and_secrets_blocked() {
             .output()
             .unwrap();
         assert!(hl.status.success(), "mklink /H failed");
-        let hl_err = open_confined_readonly_file(&worktree, Some(&secrets), &hardlink_inside)
+        let hl_read_err = open_confined_readonly_file(&worktree, Some(&secrets), &hardlink_inside)
             .expect_err("hardlink with nNumberOfLinks > 1 MUST be rejected by open_confined_readonly_file");
-        assert!(hl_err.contains("hardlink_escape_blocked"), "got {}", hl_err);
+        assert!(hl_read_err.contains("hardlink_escape_blocked"), "got {}", hl_read_err);
 
-        // Normal unlinked file succeeds via open_confined_readonly_file
+        let hl_write_err = open_confined_write_file(&worktree, Some(&secrets), &hardlink_inside, false)
+            .expect_err("hardlink overwrite MUST be rejected BEFORE truncation");
+        assert!(hl_write_err.contains("hardlink_escape_blocked"), "got {}", hl_write_err);
+        assert_eq!(
+            std::fs::read_to_string(outside.join("host_secret.txt")).unwrap(),
+            "OUTSIDE",
+            "outside hardlink target MUST remain untouched!"
+        );
+
+        // P8: Dangling file symlink pointing outside is blocked if OS permits creating symlink in test
+        let dangling_link = worktree.join("dangling_out.txt");
+        let dangling_target = outside.join("dangling_created.txt");
+        if std::os::windows::fs::symlink_file(&dangling_target, &dangling_link).is_ok() {
+            let sym_err = open_confined_write_file(&worktree, Some(&secrets), &dangling_link, false)
+                .expect_err("dangling symlink write MUST be blocked");
+            assert!(
+                sym_err.contains("reparse_point_blocked") || sym_err.contains("path_escape_blocked"),
+                "unexpected err: {}",
+                sym_err
+            );
+            assert!(
+                !dangling_target.exists(),
+                "outside dangling symlink target MUST NOT be created"
+            );
+        }
+
+        // P10: Write through junction subdirectory MUST fail and never create outside file
+        let p10_err = open_confined_write_file(
+            &worktree,
+            Some(&secrets),
+            &PathBuf::from("escape_link").join("p10_escape.txt"),
+            false,
+        )
+        .expect_err("write through junction parent MUST be blocked");
+        assert!(
+            p10_err.contains("path_escape_blocked") || p10_err.contains("reparse_point_blocked"),
+            "unexpected p10 err: {}",
+            p10_err
+        );
+        assert!(
+            !outside.join("p10_escape.txt").exists(),
+            "outside P10 file MUST NOT be created"
+        );
+
+        // Normal unlinked file succeeds via open_confined_readonly_file and open_confined_write_file
         let (_f, canon) =
             open_confined_readonly_file(&worktree, Some(&secrets), &PathBuf::from("allowed.txt"))
                 .expect("normal inside file opens via handle validator");
         assert!(canon.ends_with("allowed.txt"));
+
+        let sub_dir = worktree.join("sub_ok");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        {
+            let (mut wf, _) = open_confined_write_file(
+                &worktree,
+                Some(&secrets),
+                &PathBuf::from("sub_ok").join("safe.txt"),
+                true,
+            )
+            .expect("create_new inside worktree succeeds");
+            wf.write_all(b"INITIAL_LONGER_TEXT").unwrap();
+        }
+        {
+            let (mut wf2, _) = open_confined_write_file(
+                &worktree,
+                Some(&secrets),
+                &PathBuf::from("sub_ok").join("safe.txt"),
+                false,
+            )
+            .expect("overwrite inside worktree succeeds with post-check truncation");
+            wf2.write_all(b"OK").unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(sub_dir.join("safe.txt")).unwrap(), "OK");
     }
 
     let _ = std::fs::remove_dir_all(&base);

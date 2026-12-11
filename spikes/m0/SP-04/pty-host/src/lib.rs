@@ -18,7 +18,7 @@ unsafe impl Sync for PaneJobObject {}
 
 #[cfg(windows)]
 impl PaneJobObject {
-    fn create_and_assign(pid: u32) -> Result<Self, String> {
+    pub fn create_and_assign(pid: u32) -> Result<Self, String> {
         use std::mem::{size_of, zeroed};
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::JobObjects::{
@@ -100,10 +100,7 @@ pub fn decode_utf8_stream_incremental(chunk: &[u8], pending: &mut Vec<u8>) -> St
                     offset += valid_len;
                 }
                 match e.error_len() {
-                    None => {
-                        // Incomplete multi-byte UTF-8 sequence at end of chunk: retain in `pending`.
-                        break;
-                    }
+                    None => break,
                     Some(bad_len) => {
                         out.push('\u{FFFD}');
                         offset += bad_len;
@@ -133,6 +130,116 @@ pub struct ReattachSnapshot {
     pub text_tail: String,
 }
 
+/// Bounded per-pane chunk ring buffer with persistent sequential UTF-8 decoding
+/// and monotonic sequence/truncation accounting (safe across cursor snapshots and
+/// single reads larger than buffer capacity).
+pub struct RingStreamBuffer {
+    max_buffer_bytes: usize,
+    current_buffer_bytes: usize,
+    next_seq: u64,
+    latest_seq_written: u64,
+    highest_evicted_seq: u64,
+    total_bytes_emitted: u64,
+    dropped_bytes: u64,
+    pending_utf8: Vec<u8>,
+    chunks: VecDeque<(u64, Vec<u8>, String)>,
+}
+
+impl RingStreamBuffer {
+    pub fn new(max_buffer_bytes: usize) -> Self {
+        Self {
+            max_buffer_bytes: max_buffer_bytes.max(1024),
+            current_buffer_bytes: 0,
+            next_seq: 1,
+            latest_seq_written: 0,
+            highest_evicted_seq: 0,
+            total_bytes_emitted: 0,
+            dropped_bytes: 0,
+            pending_utf8: Vec::new(),
+            chunks: VecDeque::new(),
+        }
+    }
+
+    pub fn push_bytes(&mut self, bytes: &[u8]) {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.latest_seq_written = seq;
+        self.total_bytes_emitted += bytes.len() as u64;
+
+        // Decode once at ingress so multi-byte UTF-8 state persists across cursor snapshots.
+        let decoded_chunk = decode_utf8_stream_incremental(bytes, &mut self.pending_utf8);
+
+        if bytes.len() > self.max_buffer_bytes {
+            while let Some((old_seq, old_raw, _)) = self.chunks.pop_front() {
+                self.current_buffer_bytes -= old_raw.len();
+                self.dropped_bytes += old_raw.len() as u64;
+                self.highest_evicted_seq = self.highest_evicted_seq.max(old_seq);
+            }
+            let keep = self.max_buffer_bytes;
+            let drop_len = bytes.len() - keep;
+            let tail_raw = bytes[drop_len..].to_vec();
+            let mut text_start = decoded_chunk.len().saturating_sub(keep);
+            while text_start < decoded_chunk.len() && !decoded_chunk.is_char_boundary(text_start) {
+                text_start += 1;
+            }
+            let tail_text = decoded_chunk[text_start..].to_string();
+            self.dropped_bytes += drop_len as u64;
+            self.highest_evicted_seq = self.highest_evicted_seq.max(seq);
+            self.current_buffer_bytes = tail_raw.len();
+            self.chunks.push_back((seq, tail_raw, tail_text));
+            return;
+        }
+
+        self.current_buffer_bytes += bytes.len();
+        self.chunks.push_back((seq, bytes.to_vec(), decoded_chunk));
+        while self.current_buffer_bytes > self.max_buffer_bytes {
+            if let Some((old_seq, old_raw, _)) = self.chunks.pop_front() {
+                self.current_buffer_bytes -= old_raw.len();
+                self.dropped_bytes += old_raw.len() as u64;
+                self.highest_evicted_seq = self.highest_evicted_seq.max(old_seq);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn snapshot(
+        &self,
+        pane_id: &str,
+        after_seq: u64,
+        active_controller: Option<String>,
+        exited: bool,
+    ) -> ReattachSnapshot {
+        let mut raw_bytes = Vec::new();
+        let mut text_tail = String::new();
+        for (seq, bytes, decoded) in &self.chunks {
+            if *seq > after_seq {
+                raw_bytes.extend_from_slice(bytes);
+                text_tail.push_str(decoded);
+            }
+        }
+        let earliest_seq = self.chunks.front().map(|(s, _, _)| *s).unwrap_or(0);
+        let latest_seq = self.latest_seq_written;
+        let truncated = self.dropped_bytes > 0
+            && (self.chunks.is_empty()
+                || after_seq < self.highest_evicted_seq
+                || (earliest_seq > 0 && after_seq < earliest_seq - 1));
+        ReattachSnapshot {
+            pane_id: pane_id.to_string(),
+            total_bytes_emitted: self.total_bytes_emitted,
+            dropped_bytes: self.dropped_bytes,
+            truncated,
+            buffered_bytes: self.current_buffer_bytes,
+            earliest_seq,
+            latest_seq,
+            active_controller,
+            exited,
+            raw_bytes,
+            text_tail,
+        }
+    }
+}
+
 struct PaneState {
     pane_id: String,
     master: Box<dyn MasterPty + Send>,
@@ -141,12 +248,7 @@ struct PaneState {
     child_pid: Option<u32>,
     #[cfg(windows)]
     job: Option<PaneJobObject>,
-    chunks: VecDeque<(u64, Vec<u8>)>,
-    max_buffer_bytes: usize,
-    current_buffer_bytes: usize,
-    next_seq: u64,
-    total_bytes_emitted: u64,
-    dropped_bytes: u64,
+    ring: RingStreamBuffer,
     active_controller: Option<String>,
     exited: bool,
 }
@@ -194,11 +296,25 @@ impl PtyHostManager {
             cmd.env(k, v);
         }
 
-        let child = pair.slave.spawn_command(cmd)?;
+        let mut child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
         let child_pid = child.process_id();
+
+        // Fail closed on Windows if Job containment cannot be established.
         #[cfg(windows)]
-        let job = child_pid.and_then(|pid| PaneJobObject::create_and_assign(pid).ok());
+        let job = match child_pid.map(PaneJobObject::create_and_assign) {
+            Some(Ok(j)) => Some(j),
+            Some(Err(e)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("job_assign_failed_closed: {}", e).into());
+            }
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("job_assign_failed_closed: child_pid missing".into());
+            }
+        };
 
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
@@ -212,12 +328,7 @@ impl PtyHostManager {
             child_pid,
             #[cfg(windows)]
             job,
-            chunks: VecDeque::new(),
-            max_buffer_bytes: self.default_max_buffer_bytes,
-            current_buffer_bytes: 0,
-            next_seq: 1,
-            total_bytes_emitted: 0,
-            dropped_bytes: 0,
+            ring: RingStreamBuffer::new(self.default_max_buffer_bytes),
             active_controller: Some(initial_controller.to_string()),
             exited: false,
         }));
@@ -233,21 +344,8 @@ impl PtyHostManager {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        let slice = buf[..n].to_vec();
                         let mut st = state.lock().unwrap();
-                        let seq = st.next_seq;
-                        st.next_seq += 1;
-                        st.total_bytes_emitted += n as u64;
-                        st.current_buffer_bytes += n;
-                        st.chunks.push_back((seq, slice));
-                        while st.current_buffer_bytes > st.max_buffer_bytes {
-                            if let Some((_, old)) = st.chunks.pop_front() {
-                                st.current_buffer_bytes -= old.len();
-                                st.dropped_bytes += old.len() as u64;
-                            } else {
-                                break;
-                            }
-                        }
+                        st.ring.push_bytes(&buf[..n]);
                     }
                     Err(_) => break,
                 }
@@ -361,34 +459,12 @@ impl PtyHostManager {
         let pane = self.get_pane(pane_id)?;
         let mut st = pane.lock().unwrap();
         Self::refresh_exit_status(&mut st);
-        let mut collected = Vec::new();
-        let mut pending_utf8 = Vec::new();
-        let mut decoded = String::new();
-        for (seq, bytes) in &st.chunks {
-            if *seq > after_seq {
-                collected.extend_from_slice(bytes);
-                decoded.push_str(&decode_utf8_stream_incremental(bytes, &mut pending_utf8));
-            }
-        }
-        if !pending_utf8.is_empty() {
-            decoded.push('\u{FFFD}');
-        }
-        let earliest_seq = st.chunks.front().map(|(s, _)| *s).unwrap_or(0);
-        let latest_seq = st.chunks.back().map(|(s, _)| *s).unwrap_or(0);
-        let truncated = st.dropped_bytes > 0 && earliest_seq > 0 && after_seq < earliest_seq - 1;
-        Ok(ReattachSnapshot {
-            pane_id: st.pane_id.clone(),
-            total_bytes_emitted: st.total_bytes_emitted,
-            dropped_bytes: st.dropped_bytes,
-            truncated,
-            buffered_bytes: st.current_buffer_bytes,
-            earliest_seq,
-            latest_seq,
-            active_controller: st.active_controller.clone(),
-            exited: st.exited,
-            raw_bytes: collected,
-            text_tail: decoded,
-        })
+        Ok(st.ring.snapshot(
+            &st.pane_id,
+            after_seq,
+            st.active_controller.clone(),
+            st.exited,
+        ))
     }
 
     pub fn wait_for_output_containing(
@@ -416,19 +492,27 @@ impl PtyHostManager {
         }
     }
 
-    /// Terminates the entire pane process tree (propagating errors and dropping the Win32 Job Object).
+    /// Terminates the entire pane process tree. Even if the parent process already exited,
+    /// an active Win32 Job Object is dropped first to terminate any surviving descendants.
     pub fn kill_pane(&self, pane_id: &str) -> Result<(), String> {
         let pane = self.get_pane(pane_id)?;
         let mut st = pane.lock().unwrap();
         Self::refresh_exit_status(&mut st);
-        if st.exited {
-            return Err(format!("pane_already_exited: '{}'", pane_id));
-        }
+
         #[cfg(windows)]
-        {
-            // Dropping the KILL_ON_JOB_CLOSE Job terminates parent + all descendants.
-            drop(st.job.take());
+        let had_active_job = st.job.take().is_some(); // Drop closes handle -> terminates all job descendants
+        #[cfg(not(windows))]
+        let had_active_job = false;
+
+        if st.exited {
+            return if had_active_job {
+                let _ = st.child.wait();
+                Ok(())
+            } else {
+                Err(format!("pane_already_exited: '{}'", pane_id))
+            };
         }
+
         if let Ok(None) = st.child.try_wait() {
             st.child.kill().map_err(|e| format!("child.kill failed: {}", e))?;
         }
@@ -444,6 +528,8 @@ impl PtyHostManager {
         if !st.exited {
             return Err(format!("cannot_remove_running_pane: '{}'", pane_id));
         }
+        #[cfg(windows)]
+        drop(st.job.take());
         drop(st);
         self.panes.lock().unwrap().remove(pane_id);
         Ok(())

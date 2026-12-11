@@ -76,10 +76,15 @@ fn is_restricted_secret_path(path: &Path) -> Option<String> {
             || s.starts_with(".env.")
             || s == "id_rsa"
             || s == "id_ed25519"
+            || s == "id_ecdsa"
             || s == "credentials.json"
+            || s == "credentials"
+            || s == ".npmrc"
+            || s == ".git-credentials"
             || s.ends_with(".key")
             || s.ends_with(".pem")
             || s.ends_with(".pfx")
+            || s.ends_with(".p12")
             || s.ends_with(".secret")
         {
             return Some(format!(
@@ -120,9 +125,13 @@ fn verify_boundaries(
     Ok(())
 }
 
-/// Validates that `candidate_path` resolves strictly inside `allowed_worktree`
-/// (anchoring ALL relative paths to `allowed_worktree` rather than process cwd,
-/// blocking `..`, NTFS junctions/symlinks pointing outside, and secret patterns).
+/// Static path-string pre-check ONLY: anchors relative paths to `allowed_worktree`
+/// and checks existing ancestor canonical paths and secret filename patterns.
+///
+/// SECURITY WARNING: Do NOT pass the returned `PathBuf` directly to raw `std::fs::read`
+/// or `std::fs::write`! Raw path opens remain vulnerable to hardlinks, dangling symlinks,
+/// and parent-junction TOCTOU swaps. Host file operations MUST open via
+/// `open_confined_readonly_file` or `open_confined_write_file`.
 pub fn resolve_confined_worktree_path(
     allowed_worktree: &Path,
     secrets_dir: Option<&Path>,
@@ -223,6 +232,166 @@ pub fn open_confined_readonly_file(
     }
     let post_canon = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
     verify_boundaries(&canon_root, secrets_dir, &post_canon)?;
+    Ok((file, post_canon))
+}
+
+/// Host-broker safe write open: pins the verified non-reparse parent directory handle
+/// (without `FILE_SHARE_DELETE`), rejects intermediate reparse/dangling-symlink components,
+/// opens target with `FILE_FLAG_OPEN_REPARSE_POINT` (without premature `.truncate(true)`),
+/// rejects hardlinks (`nNumberOfLinks > 1`) & reparse points on the opened handle, verifies
+/// `GetFinalPathNameByHandleW` strictly inside `canon_root`, and only then truncates (`set_len(0)`).
+///
+/// NOTE: Protects host-mediated file writes only; unisolated external child CLIs calling OS APIs
+/// directly still require OS `L2`/`L3` containment.
+#[cfg(windows)]
+pub fn open_confined_write_file(
+    allowed_worktree: &Path,
+    secrets_dir: Option<&Path>,
+    candidate_path: &Path,
+    create_new: bool,
+) -> Result<(std::fs::File, PathBuf), String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Component;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+
+    let pre_canon = resolve_confined_worktree_path(allowed_worktree, secrets_dir, candidate_path)?;
+    let canon_root = std::fs::canonicalize(allowed_worktree)
+        .map_err(|e| format!("failed to canonicalize worktree root: {}", e))?;
+
+    let rel = pre_canon
+        .strip_prefix(&canon_root)
+        .map_err(|_| "path_escape_blocked: target outside worktree root".to_string())?;
+    let mut walk_cur = canon_root.clone();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(seg) => walk_cur.push(seg),
+            _ => return Err("path_escape_blocked: non-normal relative component".to_string()),
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&walk_cur) {
+            if meta.file_type().is_symlink()
+                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            {
+                return Err(format!(
+                    "reparse_point_blocked: '{}' is a symlink/junction or dangling link",
+                    walk_cur.display()
+                ));
+            }
+        }
+    }
+
+    let parent = pre_canon
+        .parent()
+        .ok_or_else(|| "target path lacks parent".to_string())?;
+    let leaf = pre_canon
+        .file_name()
+        .ok_or_else(|| "target path lacks file name".to_string())?;
+
+    // Hold non-delete-shared parent directory handle to block parent junction swaps while opening leaf.
+    let parent_dir_file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(parent)
+        .map_err(|e| format!("open_parent_dir_failed: {}", e))?;
+
+    let parent_h = parent_dir_file.as_raw_handle();
+    let mut parent_info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(parent_h, &mut parent_info) } == 0 {
+        return Err(format!(
+            "GetFileInformationByHandle(parent) failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if (parent_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(format!(
+            "reparse_point_blocked: parent '{}' is a junction/symlink",
+            parent.display()
+        ));
+    }
+
+    let mut pbuf = vec![0u16; 32768];
+    let plen =
+        unsafe { GetFinalPathNameByHandleW(parent_h, pbuf.as_mut_ptr(), pbuf.len() as u32, 0) };
+    if plen == 0 || (plen as usize) >= pbuf.len() {
+        return Err(format!(
+            "GetFinalPathNameByHandleW(parent) failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let post_parent = PathBuf::from(OsString::from_wide(&pbuf[..plen as usize]));
+    if !post_parent.starts_with(&canon_root) {
+        return Err(format!(
+            "path_escape_blocked: parent '{}' resolves outside '{}'",
+            post_parent.display(),
+            canon_root.display()
+        ));
+    }
+
+    let pinned_target = post_parent.join(leaf);
+    verify_boundaries(&canon_root, secrets_dir, &pinned_target)?;
+
+    // Never pass `.truncate(true)` before handle checks complete!
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    if create_new {
+        opts.create_new(true);
+    } else {
+        opts.create(true);
+    }
+    let file = opts
+        .open(&pinned_target)
+        .map_err(|e| format!("open_confined_write_failed: {}", e))?;
+
+    let raw_h = file.as_raw_handle();
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(raw_h, &mut info) } == 0 {
+        return Err(format!(
+            "GetFileInformationByHandle(target) failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(format!(
+            "reparse_point_blocked: '{}' is a symlink/reparse point",
+            pinned_target.display()
+        ));
+    }
+    if info.nNumberOfLinks > 1 {
+        return Err(format!(
+            "hardlink_escape_blocked: '{}' has {} links (max 1 permitted)",
+            pinned_target.display(),
+            info.nNumberOfLinks
+        ));
+    }
+
+    let mut tbuf = vec![0u16; 32768];
+    let tlen = unsafe { GetFinalPathNameByHandleW(raw_h, tbuf.as_mut_ptr(), tbuf.len() as u32, 0) };
+    if tlen == 0 || (tlen as usize) >= tbuf.len() {
+        return Err(format!(
+            "GetFinalPathNameByHandleW(target) failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let post_canon = PathBuf::from(OsString::from_wide(&tbuf[..tlen as usize]));
+    verify_boundaries(&canon_root, secrets_dir, &post_canon)?;
+
+    if !create_new {
+        file.set_len(0)
+            .map_err(|e| format!("truncate_confined_failed: {}", e))?;
+    }
+    drop(parent_dir_file);
     Ok((file, post_canon))
 }
 
