@@ -21,7 +21,14 @@ dist/
 *.tmp
 *.log
 spikes/**/tmp/
-!spikes/**/raw/*.log
+!spikes/**/raw/**/*.log
+
+# Orchestration worktrees & raw agent event/stream transcripts (keep SUMMARY.md & raw-report.md)
+.orchestration/worktrees/
+!.orchestration/reports/**/*.log
+.orchestration/reports/**/raw-events.jsonl
+.orchestration/reports/**/raw-stream.jsonl
+.orchestration/reports/**/raw-stderr.log
 
 # Secrets & OS junk
 .env
