@@ -1,19 +1,34 @@
 # Skiff Orchestration Status
 
-- **Updated At**: 2026-12-11T12:31:00+09:00
-- **Active Scope**: M0 Wave 1 Independent Verification (Round 4 Exception Completed — **Auto-Rework Loop Terminated**)
-- **Last Verified Candidate SHA**: `4a2e999231486baea66951f8f100bb0b2e5e7572`
-- **Branch**: `spike/m0-wave1`
-- **Iteration**: `4 / 3` (Exception Complete)
-- **Overall Gate**: `REWORK_REQUIRED` (`Codex`: `REWORK_REQUIRED` — 1 High `CDX-021`, 3 Medium; `Claude Code`: **`PASS_WITH_CONSTRAINTS`** — 0 High, 1 Medium `CLD-021`, 2 Low + carryover `CLD-015`)
+- **Updated At**: 2026-12-11T13:12:00+09:00
+- **Overall Wave 1 Gate**: **`REWORK_REQUIRED`** (Track A Targeted Remediation reached 1x loop limit: 4 of 5 findings resolved; `CDX-006` Medium remains open with design alternatives)
+- **macOS Platform Verification**: **`Blocked`** (consolidated runbook preserved in [docs/verification/macos-platform-repro.md](../docs/verification/macos-platform-repro.md); Windows results do NOT substitute for macOS)
+
+---
+
+## Track A — Wave 1 Targeted Remediation (`spike/m0-wave1`)
+
+- **Latest Candidate SHA**: `ea1c7b1f814615f7aee38b1622bfd01ebf68693d` (Target 1x limit completed)
+- **Track A Summary**: [trackA-ea1c7b1/SUMMARY.md](reports/trackA-ea1c7b1/SUMMARY.md)
 
 | Stage | Status | Notes | Report Path |
 |---|---|---|---|
-| Orchestration Preflight (Round 0) | `PASSED` | 8/8 checks passed (CLI, worktree, non-bypass perms, timeout/fail) | [preflight.json](reports/wave1-abd7f23/preflight.json) |
-| Round 1 Verification (`7b28fdd`) | `REWORK_REQUIRED` / `FAIL_BLOCKING_FOUND` | Codex 2 High / Claude 1 High (`CLD-001`) | [wave1-7b28fdd/SUMMARY.md](reports/wave1-7b28fdd/SUMMARY.md) |
-| Round 2 Verification (`e41ff49`) | `REWORK_REQUIRED` / `PASS_WITH_CONSTRAINTS` | Codex 1 High (`CDX-005`) / Claude `PASS_WITH_CONSTRAINTS` | [wave1-e41ff49/SUMMARY.md](reports/wave1-e41ff49/SUMMARY.md) |
-| Round 3 Verification (`373e37d`) | `REWORK_REQUIRED` / `PASS_WITH_CONSTRAINTS` | Codex 1 High (`CDX-021`) / Claude `PASS_WITH_CONSTRAINTS` | [wave1-373e37d/SUMMARY.md](reports/wave1-373e37d/SUMMARY.md) |
-| Codex Independent Review (Round 4) | `COMPLETED` (`REWORK_REQUIRED`) | 0 Critical, **1 High (`CDX-021` concurrent race)**, 3 Medium (`CDX-006,014,024`); **Wave 0, SP-01, ADR-001, ADR-002 Acceptable**; `CDX-020,022,023` resolved; 386.3s | [codex/raw-report.md](reports/wave1-4a2e999/codex/raw-report.md) |
-| Claude Code Independent Verification (Round 4) | `COMPLETED` (`PASS_WITH_CONSTRAINTS`) | 0 Critical, **0 High**, 1 Medium (`CLD-021`), 2 Low (`CLD-022,023`) + `CLD-015`; `CLD-017..020` resolved; 718.2s | [claude/raw-report.md](reports/wave1-4a2e999/claude/raw-report.md) |
-| Round 4 Summary | `COMPLETED` | Unmodified raw verdicts synthesized (`4a2e999`); auto-rework loop terminated | [SUMMARY.md](reports/wave1-4a2e999/SUMMARY.md) |
-| User Approval Gate | `Awaiting User Decision` | Loop terminated after Round 4; no Wave 2/M1/ADR approval/history rewrite/push without explicit user instruction | — |
+| Rounds 0–4 (Baseline Wave 1) | `COMPLETED` (`REWORK_REQUIRED`) | Pre-Track-A base candidate `4a2e999`; loop terminated at Round 4 | [wave1-4a2e999/SUMMARY.md](reports/wave1-4a2e999/SUMMARY.md) |
+| Codex Targeted Review (Track A 1/1) | `COMPLETED` (`REWORK_REQUIRED`) | `CDX-021` (Windows), `CDX-024`, `CDX-014`, `CLD-021` Resolved; **`CDX-006` Still Open (Medium)**; `165.2s` | [trackA-ea1c7b1/codex/raw-report.md](reports/trackA-ea1c7b1/codex/raw-report.md) |
+| Claude Code Targeted Verify (Track A 1/1) | `COMPLETED` (`PASS_WITH_CONSTRAINTS`) | `12/12` `SP-05` tests + Release bench + 5 mutation checks + provenance `--verify`; non-blocking `CLD-024..027`; `797.6s` | [trackA-ea1c7b1/claude/raw-report.md](reports/trackA-ea1c7b1/claude/raw-report.md) |
+| Track A Cleanup & History Rewrite Gate | `READY` | Worktrees removed (`wave2` isolated); ready for local bundle + history rewrite (`CLD-015`) | [docs/verification/git-history-cleanup-plan.md](../docs/verification/git-history-cleanup-plan.md) |
+
+---
+
+## Track B — Wave 2 Conditional Spikes (`spike/m0-wave2`)
+
+- **Branch / Worktree**: `spike/m0-wave2` at `.orchestration/worktrees/wave2` (branched cleanly off `main`, zero dependency on unresolved Wave 1 defects)
+- **Note**: Wave 2 execution does NOT waive or pass the Wave 1 Gate.
+
+| Spike ID | Scope | Status | Raw Evidence | Proposed ADR |
+|---|---|---|---|---|
+| `SP-04` | ConPTY / xterm.js / CLI PTY | `IN_PROGRESS` | — | Pending |
+| `SP-08` | OS Isolation / Security | `NOT_STARTED` | — | Pending |
+| `SP-09` | Dockview / Native WebView | `NOT_STARTED` (macOS `Blocked`) | — | Pending |
+| `SP-10` | Native Git Engine | `NOT_STARTED` | — | Pending |
+| `SP-11` | Visual Review / Playwright | `NOT_STARTED` | — | Pending |
