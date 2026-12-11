@@ -1,0 +1,14 @@
+cargo :    Compiling serde_core v1.0.230
+At line:1 char:222
++ ... s1"; $out = cargo run --release --manifest-path "$w2\spikes\m0\SP-10\ ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling serde_core v1.0.230:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+   Compiling serde_json v1.0.157
+   Compiling sp10-native-git-engine v0.1.0 (<WORKTREE_ROOT>\spikes\m0\SP-10)
+    Finished `release` profile [optimized] target(s) in 6.13s
+     Running `.orchestration\worktrees\wave2\spikes\m0\SP-10\target\release\sp10-native-git-engine.exe --run-sp10 d:\va
+kha\project\skiff\.orchestration\worktrees\wave2\spikes\m0\SP-10\raw <WORKTREE_ROOT>
+ve2\spikes\m0\SP-10\tmp`
+SP-10 NATIVE GIT BENCHMARKS VERIFIED

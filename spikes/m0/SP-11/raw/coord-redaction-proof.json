@@ -1,0 +1,40 @@
+{
+  "browser": "chromium",
+  "browserVersion": "158.0.4370.61",
+  "dpr": 2,
+  "scroll": {
+    "x": 0,
+    "y": 260
+  },
+  "annotDomDocPx": {
+    "x": 128,
+    "y": 1120
+  },
+  "annotPlaywrightDocPx": {
+    "x": 128,
+    "y": 1120
+  },
+  "transformErrorPx": {
+    "dx": 0,
+    "dy": 0
+  },
+  "borderPixelRgbaVerified": [
+    197,
+    200,
+    237,
+    255
+  ],
+  "redactedBoxPx": {
+    "x0": 445,
+    "y0": 176,
+    "x1": 814,
+    "y1": 230
+  },
+  "centerPixelRgbaAfterMask": [
+    17,
+    17,
+    21,
+    255
+  ],
+  "secretValueExcludedFromBundle": true
+}

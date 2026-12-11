@@ -1,0 +1,27 @@
+{
+  "arch": "x86_64",
+  "os": "windows",
+  "probes": [
+    {
+      "expected": "PermissionDenied on denied secret file",
+      "level": "L2OsSandbox",
+      "observed": "read denied cleanly (PermissionDenied)",
+      "probe": "windows_ntfs_acl_deny",
+      "status": "enforced"
+    },
+    {
+      "expected": "worktree writable, rootfs read-only, network=none blocked",
+      "level": "L3ContainerVm",
+      "observed": "ROOTFS_BLOCKED | NET_BLOCKED",
+      "probe": "docker_container_l3_isolation",
+      "status": "enforced"
+    },
+    {
+      "expected": "Claude --restricted (tool-level only) & AGY --sandbox (timeout/unverified) restricted from unattended Autonomous unless wrapped in verified L2/L3 container; Codex -s read-only blocks writes only",
+      "level": "PolicyGate",
+      "observed": "evaluate_unattended_execution(Autonomous, L0|L1) -> DenyUnattended verified in unit tests",
+      "probe": "cli_unattended_autonomous_gate",
+      "status": "enforced"
+    }
+  ]
+}

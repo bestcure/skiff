@@ -1,0 +1,9 @@
+[package]
+name = "sp10-native-git-engine"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+git2 = { version = "0.19", default-features = false }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }

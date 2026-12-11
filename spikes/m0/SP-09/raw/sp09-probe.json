@@ -1,0 +1,18 @@
+{
+  "arch": "x86_64",
+  "macos_status": "Blocked (untested on Apple Silicon host; see docs/verification/macos-platform-repro.md)",
+  "os": "windows",
+  "probe": {
+    "airspaceConstraintNote": "Native child HWND WebView2 draws above DOM layers; hide()/show() overlay suppression or separate fallback preview window is required when DOM modals overlap the preview pane.",
+    "backgroundTickProgressedWhileInactive": true,
+    "childWebviewAttachOk": true,
+    "childWebviewHideShowOverlayWorkaroundOk": true,
+    "childWebviewMoveOk": true,
+    "error": null,
+    "fallbackWindowOk": true,
+    "layoutJsonBytes": 1015,
+    "panelCountBefore": 5,
+    "panelCountRestored": 5,
+    "roundtripEqual": true
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "arch": "x86_64",
+  "bounded_50_repo_fetch": {
+    "max_configured_concurrency": 2,
+    "observed_peak_concurrency": 2,
+    "total_ms": 4492.327
+  },
+  "fixture_100k_gen_ms": 1688.165,
+  "korean_diff_paths": [
+    "한글_폴더/테스트_문서.txt"
+  ],
+  "os": "windows",
+  "revwalk_first_500_ms": {
+    "cli_p50": 51.916,
+    "cli_p95": 60.9,
+    "git2_p50": 658.352,
+    "git2_p95": 687.554
+  },
+  "revwalk_full_100k_ms": {
+    "cli_p50": 353.751,
+    "cli_p95": 355.892,
+    "git2_p50": 661.843,
+    "git2_p95": 712.827
+  },
+  "workspace_50_repos_status_scan_ms": {
+    "cli_p50": 2515.766,
+    "dirty_repo_count": 10,
+    "git2_p50": 175.251
+  },
+  "worktree_dirty_guard_verified": true
+}

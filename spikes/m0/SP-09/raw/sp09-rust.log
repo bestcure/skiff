@@ -1,0 +1,13 @@
+sp09 run() entered in probe_mode
+preview server started at http://127.0.0.1:51337/
+tauri setup() reached; arming 15s fail-fast watchdog
+IPC attach_child_preview entered
+IPC attach_child_preview succeeded
+IPC move_child_preview entered
+IPC move_child_preview succeeded
+IPC set_child_preview_visible(false)
+IPC set_child_preview_visible(true)
+IPC open_fallback_preview_window entered
+IPC open_fallback_preview_window succeeded
+IPC report_sp09_probe entered
+sp09-probe.json written; exiting cleanly

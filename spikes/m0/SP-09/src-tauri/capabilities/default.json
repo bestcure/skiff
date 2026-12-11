@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capability for SP-09 Dockview & child WebView probe",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

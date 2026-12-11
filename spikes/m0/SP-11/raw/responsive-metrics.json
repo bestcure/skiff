@@ -1,0 +1,29 @@
+[
+  {
+    "name": "desktop-1440",
+    "width": 1440,
+    "height": 900,
+    "dpr": 1,
+    "capturedPixelWidth": 1440,
+    "capturedPixelHeight": 900,
+    "overflowOk": true
+  },
+  {
+    "name": "compact-1280",
+    "width": 1280,
+    "height": 720,
+    "dpr": 1,
+    "capturedPixelWidth": 1280,
+    "capturedPixelHeight": 720,
+    "overflowOk": true
+  },
+  {
+    "name": "mobile-390",
+    "width": 390,
+    "height": 844,
+    "dpr": 2,
+    "capturedPixelWidth": 780,
+    "capturedPixelHeight": 1688,
+    "overflowOk": true
+  }
+]

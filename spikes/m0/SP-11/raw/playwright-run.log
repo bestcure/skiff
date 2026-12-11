@@ -1,0 +1,11 @@
+
+> skiff-sp11-visual-review@0.1.0 test <WORKTREE_ROOT>\spikes\m0\SP-11
+> playwright test
+
+
+Running 2 tests using 1 worker
+
+  ok 1 tests\visual-review.spec.mjs:17:1 › responsive capture across desktop, compact, and 2x mobile with zero horizontal overflow (2.6s)
+  ok 2 tests\visual-review.spec.mjs:48:1 › annotation coordinate transform (CSS/scrolled/DPR2 -> original image px) and pixel redaction (1.2s)
+
+  2 passed (5.0s)

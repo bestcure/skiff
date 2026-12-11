@@ -1,0 +1,18 @@
+{
+  "initial": {
+    "cols": 115,
+    "rows": 28,
+    "initialCols": 115,
+    "initialRows": 28,
+    "webglActive": true,
+    "webglError": null,
+    "bufferLines": 28
+  },
+  "resized": {
+    "cols": 135,
+    "rows": 32
+  },
+  "line0": "Skiff SP-04 Lavender Terminal",
+  "line1": "한글 UTF-8 IME/폭 테스트: 가나다라마바사 [COMPLETE]",
+  "verified": true
+}

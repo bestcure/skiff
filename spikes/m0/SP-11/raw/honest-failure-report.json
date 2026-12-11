@@ -1,0 +1,177 @@
+{
+  "config": {
+    "argv": [
+      "C:\\Program Files\\nodejs\\node.exe",
+      "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\node_modules\\@playwright\\test\\cli.js",
+      "test",
+      "--config=honest-failure-test/playwright.honest.mjs"
+    ],
+    "configFile": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\honest-failure-test\\playwright.honest.mjs",
+    "rootDir": "<WORKTREE_ROOT>/spikes/m0/SP-11/honest-failure-test",
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "<WORKTREE_ROOT>/spikes/m0/SP-11/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "",
+        "name": "",
+        "testDir": "<WORKTREE_ROOT>/spikes/m0/SP-11/honest-failure-test",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 15000
+      }
+    ],
+    "filteredProjects": [
+      {
+        "grep": {},
+        "grepInvert": null,
+        "outputDir": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "",
+        "testDir": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\honest-failure-test",
+        "snapshotDir": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\honest-failure-test",
+        "testIgnore": [],
+        "testMatch": "**/*.@(spec|test).?(c|m)[jt]s?(x)",
+        "timeout": 15000,
+        "use": {
+          "channel": "msedge",
+          "headless": true
+        },
+        "dependencies": [],
+        "ignoreSnapshots": false,
+        "webServer": [],
+        "__projectId": ""
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "json",
+        {
+          "outputFile": "../raw/honest-failure-report.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.66.0",
+    "workers": 6,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "honest-failure.spec.mjs",
+      "file": "honest-failure.spec.mjs",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "deliberate failure check reports honest non-zero failure instead of fabricated pass",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 15000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 897,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoContain\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // indexOf\u001b[22m\n\nExpected substring: \u001b[32m\"NONEXISTENT_PASS_FABRICATION_TOKEN\"\u001b[39m\nReceived string:    \u001b[31m\"Visual Review Target: Check Lavender Dark alignment & redaction\"\u001b[39m",
+                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoContain\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // indexOf\u001b[22m\n\nExpected substring: \u001b[32m\"NONEXISTENT_PASS_FABRICATION_TOKEN\"\u001b[39m\nReceived string:    \u001b[31m\"Visual Review Target: Check Lavender Dark alignment & redaction\"\u001b[39m\n    at <WORKTREE_ROOT>\\spikes\\m0\\SP-11\\honest-failure-test\\honest-failure.spec.mjs:17:16",
+                    "location": {
+                      "file": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\honest-failure-test\\honest-failure.spec.mjs",
+                      "column": 16,
+                      "line": 17
+                    },
+                    "snippet": " \u001b[90m 15 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mgoto(srv\u001b[33m.\u001b[39murl\u001b[33m,\u001b[39m { waitUntil\u001b[33m:\u001b[39m \u001b[32m\"networkidle\"\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 16 |\u001b[39m   \u001b[36mconst\u001b[39m text \u001b[33m=\u001b[39m \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mgetByTestId(\u001b[32m\"user-msg\"\u001b[39m)\u001b[33m.\u001b[39mtextContent()\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 17 |\u001b[39m   expect(text)\u001b[33m.\u001b[39mtoContain(\u001b[32m\"NONEXISTENT_PASS_FABRICATION_TOKEN\"\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 18 |\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 19 |\u001b[39m"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\honest-failure-test\\honest-failure.spec.mjs",
+                        "column": 16,
+                        "line": 17
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoContain\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // indexOf\u001b[22m\n\nExpected substring: \u001b[32m\"NONEXISTENT_PASS_FABRICATION_TOKEN\"\u001b[39m\nReceived string:    \u001b[31m\"Visual Review Target: Check Lavender Dark alignment & redaction\"\u001b[39m\n\n  15 |   await page.goto(srv.url, { waitUntil: \"networkidle\" });\n  16 |   const text = await page.getByTestId(\"user-msg\").textContent();\n> 17 |   expect(text).toContain(\"NONEXISTENT_PASS_FABRICATION_TOKEN\");\n     |                ^\n  18 | });\n  19 |\n    at <WORKTREE_ROOT>\\spikes\\m0\\SP-11\\honest-failure-test\\honest-failure.spec.mjs:17:16"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-11T08:13:52.677Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\test-results\\honest-failure-deliberate--1089d--instead-of-fabricated-pass\\error-context.md"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\test-results\\honest-failure-deliberate--1089d--instead-of-fabricated-pass\\error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\honest-failure-test\\honest-failure.spec.mjs",
+                    "column": 16,
+                    "line": 17
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "1eb9a1107acfe647cdc1-2d1c5af0c1d8c34cda37",
+          "file": "honest-failure.spec.mjs",
+          "line": 14,
+          "column": 1
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-11T08:13:52.068Z",
+    "duration": 2194.0879999999997,
+    "expected": 0,
+    "skipped": 0,
+    "unexpected": 1,
+    "flaky": 0
+  }
+}
