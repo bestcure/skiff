@@ -3,12 +3,16 @@
 - **Current Status**: **`Blocked`** (No direct macOS host access in this Windows build/verification environment)
 - **Non-Substitution Rule**: Windows verification results **MUST NEVER** substitute for macOS verification results (`DEC-001`, `03-delivery.md`).
 - **Scope Covered**:
-  - **M0 Wave 1 (`SP-02`)**: WKWebView Tauri v2 desktop shell startup timing, native macOS `Cmd` keyboard accelerator suppression vs JS capture, window geometry/DPR, and clipboard roundtrip.
-  - **M0 Future Waves (Wave 2+ — Not Yet Started)**:
-    - `SP-09` (Live WebView Preview / Dual-Webview Split & Browser Overlay z-order / resize on WKWebView)
-    - `SP-12` (macOS Code Signing / Hardened Runtime / Entitlements / Keychain or App Sandbox constraints)
-    - `SP-14` (Mobile / Tailscale / PWA / Push / Network reachability validation from macOS host to paired iOS / Tailscale peers)
-    - Plus `SP-01` / `SP-05` non-Windows POSIX `flock` & `0600` validation once POSIX implementations replace the current `#[cfg(not(windows))]` stubs.
+  - **M0 Wave 1 (`SP-01`, `SP-02`, `SP-05`)**: WKWebView Tauri v2 desktop shell startup timing, native macOS `Cmd` keyboard accelerator suppression vs JS capture, window geometry/DPR, clipboard roundtrip, plus POSIX `flock`/mode implementations.
+  - **M0 Consolidated Cross-Wave MacBook Verification Plan**:
+    - `SP-01`: POSIX Runtime (`flock`, `0600` lock/token file permissions, POSIX process start-time identity)
+    - `SP-02`: Tauri / WKWebView desktop shell + hardware `Cmd+*` shortcuts
+    - `SP-04`: macOS PTY (`portable-pty` POSIX PTY, Korean IME input vs output, ANSI/TUI, resize, detach/reattach)
+    - `SP-05`: POSIX Persistence Lock (`flock` cross-process `<db>.writelock` & `.backup-store.lock`)
+    - `SP-08`: macOS Isolation (Seatbelt/sandbox profile or container VM boundaries, symlink/firmlink escapes)
+    - `SP-09`: Native WebView (`WKWebView` child webview z-order, Retina scaling, modal overlay, fallback window)
+    - `SP-12`: Performance (Apple Silicon Release idle memory, cold/warm startup, 100k/50-repo timings)
+    - `SP-14`: Cross-device Integration (Company PC host ↔ MacBook ↔ mobile over Tailscale)
 
 ---
 
@@ -71,14 +75,20 @@ Launch `"$BIN"` **without** `--sp02-probe` and press each physical key combinati
 
 ---
 
-## 3. Planned MacBook Wave 2+ Verification Matrix (`SP-09`, `SP-12`, `SP-14`, POSIX `SP-01`/`SP-05`)
+## 3. Consolidated MacBook Wave 1–4 Verification Matrix
 
-> **Note**: Wave 2 spikes (`SP-04`, `SP-08`, `SP-09`, `SP-10`, `SP-11`, etc.) have NOT started yet; use this checklist once Wave 2 is approved.
+> **User Request Timing Rule**: Windows results **never** satisfy macOS acceptance. Request physical MacBook execution time from the user once Windows Wave 2+ spikes are ready for integrated Apple Silicon verification, supplying exact commands, toolchain prerequisites (`Xcode CLT`, Rust, Node/pnpm), and estimated runtime (`~25–40 min`).
 
-- **`SP-01` / `SP-05` (POSIX Prerequisite)**: Do NOT approve macOS persistence/runtime ownership until `#[cfg(not(windows))]` stubs (`flock`, `0600` creation mode, POSIX process start-time inspection, `<db>.writelock` `flock`) are implemented and tested via `cargo test`. Running `cargo test --manifest-path spikes/m0/SP-01/Cargo.toml` before POSIX work completes is expected to expose stub gaps.
-- **`SP-09` (WKWebView Overlay & Embedded Preview)**: Verify Tauri child Webview / native webview bounds alignment, mouse/keyboard routing, resize/DPI scaling, and devtools/sandbox isolation on Retina displays.
-- **`SP-12` (macOS Distribution & Entitlements)**: Verify non-App-Store notarization or hardened-runtime entitlements when spawning external agent CLIs (`claude`, `codex`, `agy`) and ConPTY child processes.
-- **`SP-14` (Tailscale & Remote Mobile Companion)**: Verify Tailscale Serve/Funnel or tailnet TLS reachability from macOS host runtime to paired iOS device (`100.x` peer), Bearer/device pairing, and PWA offline/reconnect behavior.
+| Spike | Required macOS Verification Scope |
+|---|---|
+| `SP-01` | Implement & verify POSIX `flock` + `0600` file permissions + POSIX PID start-time check |
+| `SP-02` | WKWebView cold/warm startup (`< 500ms` warm check), `Cmd+K/1..5/,/R/F/P/W` native shortcut suppression |
+| `SP-04` | `portable-pty` POSIX PTY concurrency, resize, Korean IME input, interactive CLI PTY on macOS |
+| `SP-05` | Implement & verify cross-process POSIX `flock` for `<db>.writelock` & `.backup-store.lock` |
+| `SP-08` | macOS Seatbelt / container L2–L3 isolation boundaries, symlink/firmlink escape denial |
+| `SP-09` | Tauri `window.add_child` (`WKWebView`) bounds, z-order overlays, Retina scaling, fallback window |
+| `SP-12` | Apple Silicon Release idle memory & latency baselines |
+| `SP-14` | Live Tailscale cross-device flow (Windows PC host ↔ MacBook client ↔ phone) |
 
 ---
 
