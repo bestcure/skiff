@@ -8,7 +8,7 @@
 
 ## Track A — Wave 1 Targeted Remediation (`spike/m0-wave1`)
 
-- **Latest Candidate SHA**: `ea1c7b1f814615f7aee38b1622bfd01ebf68693d` (Target 1x limit completed)
+- **Latest Candidate SHA**: `4db7271e81af3b1c656cee287650f5c992ca75bb` (rewritten from `ea1c7b1f814615f7aee38b1622bfd01ebf68693d`, exact tree `4180af4b7683b13d14b7c2a2ed037cec320c0081`; Target 1x limit completed)
 - **Track A Summary**: [trackA-ea1c7b1/SUMMARY.md](reports/trackA-ea1c7b1/SUMMARY.md)
 
 | Stage | Status | Notes | Report Path |
@@ -16,7 +16,7 @@
 | Rounds 0–4 (Baseline Wave 1) | `COMPLETED` (`REWORK_REQUIRED`) | Pre-Track-A base candidate `4a2e999`; loop terminated at Round 4 | [wave1-4a2e999/SUMMARY.md](reports/wave1-4a2e999/SUMMARY.md) |
 | Codex Targeted Review (Track A 1/1) | `COMPLETED` (`REWORK_REQUIRED`) | `CDX-021` (Windows), `CDX-024`, `CDX-014`, `CLD-021` Resolved; **`CDX-006` Still Open (Medium)**; `165.2s` | [trackA-ea1c7b1/codex/raw-report.md](reports/trackA-ea1c7b1/codex/raw-report.md) |
 | Claude Code Targeted Verify (Track A 1/1) | `COMPLETED` (`PASS_WITH_CONSTRAINTS`) | `12/12` `SP-05` tests + Release bench + 5 mutation checks + provenance `--verify`; non-blocking `CLD-024..027`; `797.6s` | [trackA-ea1c7b1/claude/raw-report.md](reports/trackA-ea1c7b1/claude/raw-report.md) |
-| Track A Cleanup & History Rewrite Gate | `READY` | Worktrees removed (`wave2` isolated); ready for local bundle + history rewrite (`CLD-015`) | [docs/verification/git-history-cleanup-plan.md](../docs/verification/git-history-cleanup-plan.md) |
+| Track A Cleanup & History Rewrite Gate | `COMPLETED` (Local) | Rewrote `d23f7e8..spike/m0-wave1` (`4db7271` == `ea1c7b1^{tree}` exact match; `FULL_HISTORY_HITS=0` across all branches); local safety bundle `..\skiff-pre-rewrite-backup.bundle`; SHA map recorded | [sha-migration-map.csv](reports/sha-migration-map.csv) |
 
 ---
 

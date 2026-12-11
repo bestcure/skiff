@@ -1,8 +1,13 @@
-# Git History PII Cleanup & GitHub Private Repo Preparation Plan (`CLD-015`)
+# Git History PII Cleanup & GitHub Private Repo Preparation Plan (`CLD-015` / `CLD-021`)
 
-- **Status**: **Plan Only — Not Executed** (Requires explicit user approval before any history rewrite, remote addition, `git push`, or `git merge`)
-- **Current Head Status (`HEAD`)**: **Clean (`0` PII / Secret hits)**
-- **Observed Branches**: `main`, `develop`, `spike/m0-wave1`
+- **Status**: **Executed Locally on `2026-12-11` — Pending Remote Push Approval** (History rewritten on `d23f7e8..spike/m0-wave1` after Track A completion & cleanup; NO remote added, NO GitHub repo created, NO push performed)
+- **Local Safety Backup Bundle**: `..\skiff-pre-rewrite-backup.bundle` (`git bundle verify` passed; kept strictly local, never transmitted externally)
+- **Current Full-Repo History Scan (`git rev-list --all`)**: **Clean (`FULL_HISTORY_HITS=0`)** across `main`, `develop`, `spike/m0-wave1`, `spike/m0-wave2`
+- **Tree Equivalence Proof (Track A Verified Candidate)**:
+  - Pre-rewrite Track A Candidate `ea1c7b1^{tree}` == Rewritten `4db7271^{tree}` == `4180af4b7683b13d14b7c2a2ed037cec320c0081` (**Exact Match**)
+  - Pre-rewrite Track A Archive `56a6af8^{tree}` == Rewritten `13c0e3b^{tree}` == `b036ce6d55787c4547bbf3ca0da1bf21d15c5790` (**Exact Match**)
+- **SHA Migration Map**: [`.orchestration/reports/sha-migration-map.csv`](../../.orchestration/reports/sha-migration-map.csv) (every rewritten commit also carries a `Rewritten-From: <old_sha>` Git trailer)
+- **Observed Branches**: `main`, `develop`, `spike/m0-wave1`, `spike/m0-wave2`
 - **Observed Tags**: None (`git tag -l` empty)
 - **Observed Remotes**: None (`git remote -v` empty)
 
