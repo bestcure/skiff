@@ -2,17 +2,17 @@
 
 - **Status**: Proposed (Pending M0 Wave 2 Codex Review, Claude Code Independent Verification, and User Approval)
 - **Milestone**: M0 (`SP-10`, Branch `spike/m0-wave2`)
-- **Candidate Technology**: Hybrid engine — `git2` (`libgit2`) in-process for multi-repo status/index/refs/tree-diff/dirty checks, combined with `git` CLI (with `core.quotepath=false`, Tokio `Semaphore(2)` fetch cap) for paginated revwalk (`-n 500`), worktree lifecycle, and remote transport
+- **Candidate Technology (Provisional)**: Hybrid engine — `git2` (`libgit2`, subject to Apache-2.0 compatibility verification of `GPL-2.0-with-linking-exception` vs `gix` alternative) in-process for multi-repo status/index/refs/tree-diff/dirty checks, paired with `git` CLI (`core.quotepath=false`, commit-graph-enabled `--date-order`, `GIT_TERMINAL_PROMPT=0`, Tokio `Semaphore(2)` fetch cap) for large-repo topological revwalks, worktree removal, and transport
 
 ## Context
-Skiff targets a 50-repo workspace overview and 100k-commit history exploration on Windows, requiring dirty/untracked worktree protection, Korean UTF-8 path fidelity, and bounded fetch concurrency. Pure CLI spawning is slow across 50 repos on Windows (`CreateProcess` cost), while naive `libgit2` topological revwalk loads entire DAGs eagerly.
+Skiff targets a 50-repo workspace overview and 100k-commit / multi-branch history exploration on Windows, requiring exact commit order parity, dirty/untracked worktree protection without unintended `--force`, Korean UTF-8 path fidelity, non-interactive auth failure handling, and bounded fetch concurrency.
 
 ## Proposed Decision
-1. **Use `git2` for High-Frequency Read/Guard Queries**: Poll 50-repo dirty/untracked counts, branch/ref state, Korean tree diffs, and `safe_remove_worktree` dirty guards in-process (`175.25ms` vs `2,515.77ms` CLI — `14.3x` faster across 50 repos).
-2. **Use `git` CLI (Streaming) for First-Page 100k Graph & Transport/Worktrees**: Execute paginated first-N commit walks (`git rev-list -n 500` took `51.92ms` vs `658.35ms` topological `git2`), `git worktree add/remove`, and network `fetch`/`push` via `git` CLI under explicit Tokio concurrency bounds (`max = 2` concurrent fetches verified across 50 repos).
-3. **Enforce Dirty Worktree Guard**: Refuse automatic workspace/worktree deletion whenever `count_dirty_entries > 0` without explicit user override.
+1. **Use `git2` for High-Frequency Read/Guard Queries**: Poll 50-repo dirty/untracked counts (`236.97ms` warm vs `3,238.77ms` CLI — `13.7x` faster), tree diffs (`한글_폴더` UTF-8 preserved), `Sort::NONE` stream reads (`7.53ms` vs `61.09ms`), and pre-delete dirty guards in-process.
+2. **Use `git` CLI (+ Commit-Graph) for 100k Ordered DAG Slices, Worktrees & Transport**: Run paginated `git rev-list --date-order -n 500` over commit-graph (`77.31ms` vs `885.85ms` topological `git2`, verified `100%` 500-OID parity on both 100k linear and 300-merge 4.2k graphs), worktree mutations (passing `--force` **only** when explicitly requested), and non-interactive `GIT_TERMINAL_PROMPT=0` fetches capped at `max = 2` (`4,944ms` across 50 repos).
+3. **Enforce Dirty Worktree Guard**: Refuse automatic worktree deletion whenever `count_dirty_entries > 0` without explicit user override, and verify `libgit2` linking-exception compliance (retaining `gix` + pure CLI as a backup option if license policy forbids `GPL-2.0-with-linking-exception`).
 
 ## Consequences & Limitations
-- **Pros**: Combines sub-200ms 50-repo workspace refresh with ~52ms 500-commit page retrieval on a 100k-commit repo, clean UTF-8 Korean filenames, and OS credential/SSH compatibility via `git` CLI.
-- **Constraints**: MSVC `git2` without default TLS requires `#[link(name = "advapi32")]` on Windows; M6 must validate multi-branch merge layout performance beyond linear 100k history.
-- **Alternatives**: Pure `git` CLI (rejected: >2.5s per 50-repo poll); pure `git2` with libssh2/openssl vendoring (rejected: Windows auth helper parity & slow eager topological revwalk).
+- **Pros**: Empirically verified exact 500-OID order parity across matched pairs, sub-250ms 50-repo warm polling, ~77ms commit-graph topological history paging on 100k commits, safe `--no-force` worktree cleanup, and panic-free offline error handling.
+- **Constraints**: MSVC `git2` without default TLS requires `#[link(name = "advapi32")]` on Windows; `libgit2` license compatibility with Apache-2.0 must be explicitly approved before final M0 stack lock.
+- **Alternatives**: Pure `git` CLI (rejected: >3.2s per 50-repo poll); pure `git2` with eager topological walk (rejected: ~886ms on 100k DAGs without commit-graph).

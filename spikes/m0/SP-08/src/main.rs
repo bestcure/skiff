@@ -1,14 +1,28 @@
 use serde::Serialize;
+use sp08_os_isolation::{
+    evaluate_unattended_execution, EnforcementLevel, PermissionProfile, UnattendedDecision,
+};
 use std::path::PathBuf;
 use std::process::Command;
 
 #[derive(Serialize)]
 struct ProbeEntry {
     probe: String,
-    level: String,
+    scope: String,
+    verified_level: String,
     status: String,
     expected: String,
     observed: String,
+}
+
+#[derive(Serialize)]
+struct RealCliIsolationEntry {
+    cli: String,
+    verified_os_level: EnforcementLevel,
+    real_cli_l2_l3_verified: bool,
+    unattended_autonomous_decision: UnattendedDecision,
+    unattended_custom_decision: UnattendedDecision,
+    reason: String,
 }
 
 fn main() {
@@ -20,7 +34,8 @@ fn main() {
     let out_path = PathBuf::from(args.get(2).map(|s| s.as_str()).unwrap_or("os-isolation-probe.json"));
     let mut entries = Vec::new();
 
-    // 1. L2 Windows NTFS ACL explicit Deny boundary test (disposable dir)
+    // 1. Primitive Check ONLY: Same-user NTFS explicit Deny ACL on a single disposable file
+    //    (Does NOT isolate a same-user CLI from reverting ACLs, touching other files, or networking)
     let base_dir = std::env::current_dir()
         .unwrap()
         .join("spikes")
@@ -44,21 +59,22 @@ fn main() {
     let acl_probe = match deny_out {
         Ok(o) if o.status.success() => {
             let read_res = std::fs::read(&secret_file);
-            // Clean up ACL so dir can be deleted
             let _ = Command::new("icacls")
                 .args([&secret_file.display().to_string(), "/remove:d", &user])
                 .output();
             match read_res {
                 Err(e) => ProbeEntry {
-                    probe: "windows_ntfs_acl_deny".to_string(),
-                    level: "L2OsSandbox".to_string(),
-                    status: "enforced".to_string(),
-                    expected: "PermissionDenied on denied secret file".to_string(),
-                    observed: format!("read denied cleanly ({:?})", e.kind()),
+                    probe: "windows_same_user_ntfs_acl_primitive".to_string(),
+                    scope: "disposable_file_acl_primitive_only".to_string(),
+                    verified_level: "L1PrimitiveOnly".to_string(),
+                    status: "primitive_only".to_string(),
+                    expected: "Single-file PermissionDenied primitive (NOT sufficient alone as L2 agent OS sandbox)".to_string(),
+                    observed: format!("read denied ({:?}); same-user principal remains unisolated without separate SID/AppContainer", e.kind()),
                 },
                 Ok(_) => ProbeEntry {
-                    probe: "windows_ntfs_acl_deny".to_string(),
-                    level: "L2OsSandbox".to_string(),
+                    probe: "windows_same_user_ntfs_acl_primitive".to_string(),
+                    scope: "disposable_file_acl_primitive_only".to_string(),
+                    verified_level: "L0None".to_string(),
                     status: "not_enforced".to_string(),
                     expected: "PermissionDenied".to_string(),
                     observed: "read unexpectedly succeeded".to_string(),
@@ -66,15 +82,17 @@ fn main() {
             }
         }
         Ok(o) => ProbeEntry {
-            probe: "windows_ntfs_acl_deny".to_string(),
-            level: "L2OsSandbox".to_string(),
+            probe: "windows_same_user_ntfs_acl_primitive".to_string(),
+            scope: "disposable_file_acl_primitive_only".to_string(),
+            verified_level: "Unknown".to_string(),
             status: "failed".to_string(),
             expected: "icacls deny setup".to_string(),
             observed: format!("icacls exit={:?}", o.status.code()),
         },
         Err(e) => ProbeEntry {
-            probe: "windows_ntfs_acl_deny".to_string(),
-            level: "L2OsSandbox".to_string(),
+            probe: "windows_same_user_ntfs_acl_primitive".to_string(),
+            scope: "disposable_file_acl_primitive_only".to_string(),
+            verified_level: "Unknown".to_string(),
             status: "blocked".to_string(),
             expected: "icacls available".to_string(),
             observed: e.to_string(),
@@ -83,7 +101,7 @@ fn main() {
     let _ = std::fs::remove_dir_all(&base_dir);
     entries.push(acl_probe);
 
-    // 2. L3 Container Isolation (Docker --read-only --network none --cap-drop ALL alpine:3.22)
+    // 2. Primitive Check ONLY: Docker alpine:3.22 L3 mechanism (NOT yet tested wrapping real claude/codex/agy binaries)
     let work_mount = std::env::current_dir()
         .unwrap()
         .join("spikes")
@@ -124,16 +142,23 @@ fn main() {
                 && stdout.contains("NET_BLOCKED")
                 && work_mount.join("ok.txt").exists();
             ProbeEntry {
-                probe: "docker_container_l3_isolation".to_string(),
-                level: "L3ContainerVm".to_string(),
-                status: if enforced { "enforced" } else { "failed" }.to_string(),
-                expected: "worktree writable, rootfs read-only, network=none blocked".to_string(),
+                probe: "docker_alpine_l3_primitive".to_string(),
+                scope: "synthetic_alpine_container_only_not_real_agent_cli".to_string(),
+                verified_level: "L3PrimitiveOnly".to_string(),
+                status: if enforced {
+                    "primitive_enforced_for_alpine_sh"
+                } else {
+                    "failed"
+                }
+                .to_string(),
+                expected: "Synthetic /work writable, rootfs read-only, network=none blocked; real claude/codex/agy binaries NOT run inside container".to_string(),
                 observed: stdout.replace('\n', " | "),
             }
         }
         Ok(o) => ProbeEntry {
-            probe: "docker_container_l3_isolation".to_string(),
-            level: "L3ContainerVm".to_string(),
+            probe: "docker_alpine_l3_primitive".to_string(),
+            scope: "synthetic_alpine_container_only_not_real_agent_cli".to_string(),
+            verified_level: "Unknown".to_string(),
             status: "blocked".to_string(),
             expected: "docker run alpine:3.22 succeeds".to_string(),
             observed: format!(
@@ -143,8 +168,9 @@ fn main() {
             ),
         },
         Err(e) => ProbeEntry {
-            probe: "docker_container_l3_isolation".to_string(),
-            level: "L3ContainerVm".to_string(),
+            probe: "docker_alpine_l3_primitive".to_string(),
+            scope: "synthetic_alpine_container_only_not_real_agent_cli".to_string(),
+            verified_level: "Unknown".to_string(),
             status: "blocked".to_string(),
             expected: "docker binary available".to_string(),
             observed: e.to_string(),
@@ -153,14 +179,51 @@ fn main() {
     let _ = std::fs::remove_dir_all(&work_mount);
     entries.push(docker_entry);
 
-    // 3. CLI Unattended Sandbox Reality Cross-Check (per SP-03 findings)
-    entries.push(ProbeEntry {
-        probe: "cli_unattended_autonomous_gate".to_string(),
-        level: "PolicyGate".to_string(),
-        status: "enforced".to_string(),
-        expected: "Claude --restricted (tool-level only) & AGY --sandbox (timeout/unverified) restricted from unattended Autonomous unless wrapped in verified L2/L3 container; Codex -s read-only blocks writes only".to_string(),
-        observed: "evaluate_unattended_execution(Autonomous, L0|L1) -> DenyUnattended verified in unit tests".to_string(),
-    });
+    // 3. Real Agent CLI Isolation Reality Matrix computed from evaluate_unattended_execution()
+    let real_agent_isolation_matrix = vec![
+        RealCliIsolationEntry {
+            cli: "claude".to_string(),
+            verified_os_level: EnforcementLevel::L1ProcessTreeAndPathAcl,
+            real_cli_l2_l3_verified: false,
+            unattended_autonomous_decision: evaluate_unattended_execution(
+                PermissionProfile::Autonomous,
+                EnforcementLevel::L1ProcessTreeAndPathAcl,
+            ),
+            unattended_custom_decision: evaluate_unattended_execution(
+                PermissionProfile::Custom,
+                EnforcementLevel::L1ProcessTreeAndPathAcl,
+            ),
+            reason: "CLI --restricted flag is tool-level only; host L2 AppContainer/L3 container execution for live claude is Not Verified".to_string(),
+        },
+        RealCliIsolationEntry {
+            cli: "codex".to_string(),
+            verified_os_level: EnforcementLevel::L1ProcessTreeAndPathAcl,
+            real_cli_l2_l3_verified: false,
+            unattended_autonomous_decision: evaluate_unattended_execution(
+                PermissionProfile::Autonomous,
+                EnforcementLevel::L1ProcessTreeAndPathAcl,
+            ),
+            unattended_custom_decision: evaluate_unattended_execution(
+                PermissionProfile::Custom,
+                EnforcementLevel::L1ProcessTreeAndPathAcl,
+            ),
+            reason: "codex -s read-only blocks disk writes only (does not satisfy L2 secret/network boundary); host L2/L3 container wrapper for live codex is Not Verified".to_string(),
+        },
+        RealCliIsolationEntry {
+            cli: "agy".to_string(),
+            verified_os_level: EnforcementLevel::L0None,
+            real_cli_l2_l3_verified: false,
+            unattended_autonomous_decision: evaluate_unattended_execution(
+                PermissionProfile::Autonomous,
+                EnforcementLevel::L0None,
+            ),
+            unattended_custom_decision: evaluate_unattended_execution(
+                PermissionProfile::Custom,
+                EnforcementLevel::L0None,
+            ),
+            reason: "SP-03 agy --sandbox timed out / unsupported; unattended Autonomous/Custom denied".to_string(),
+        },
+    ];
 
     if let Some(p) = out_path.parent() {
         if !p.as_os_str().is_empty() {
@@ -170,7 +233,9 @@ fn main() {
     let report = serde_json::json!({
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
+        "real_agent_l2_l3_overall": "Not Verified (Unattended Autonomous & Custom Denied)",
         "probes": entries,
+        "real_agent_isolation_matrix": real_agent_isolation_matrix,
     });
     std::fs::write(&out_path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
     println!("SP-08 OS ISOLATION PROBES SAVED: {}", out_path.display());

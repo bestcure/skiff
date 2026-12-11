@@ -11,10 +11,11 @@ struct CliConptyProbeResult {
     emitted_bytes: u64,
     has_ansi_escape: bool,
     resize_accepted: bool,
-    ctrl_c_or_kill_clean: bool,
+    process_tree_kill_ok: bool,
+    kill_error: Option<String>,
     elapsed_ms: u128,
     sanitized_sample: String,
-    note: String,
+    scope_note: String,
 }
 
 fn redact_sample(input: &str) -> String {
@@ -24,8 +25,7 @@ fn redact_sample(input: &str) -> String {
             s = s.replace(&user, "<REDACTED_USER>");
         }
     }
-    let clipped: String = s.chars().take(280).collect();
-    clipped
+    s.chars().take(280).collect()
 }
 
 fn probe_one_cli(name: &str, prog: &str, args: &[&str], wait_ms: u64) -> CliConptyProbeResult {
@@ -37,15 +37,16 @@ fn probe_one_cli(name: &str, prog: &str, args: &[&str], wait_ms: u64) -> CliConp
         Err(e) => {
             return CliConptyProbeResult {
                 cli: name.to_string(),
-                command: redact_sample(&format!("{} {}", prog, args.join(" ")).trim()),
+                command: redact_sample(format!("{} {}", prog, args.join(" ")).trim()),
                 conpty_spawn_ok: false,
                 emitted_bytes: 0,
                 has_ansi_escape: false,
                 resize_accepted: false,
-                ctrl_c_or_kill_clean: false,
+                process_tree_kill_ok: false,
+                kill_error: Some(format!("spawn error: {}", e)),
                 elapsed_ms: t0.elapsed().as_millis(),
                 sanitized_sample: String::new(),
-                note: format!("spawn error: {}", e),
+                scope_note: "ConPTY spawn failed".to_string(),
             }
         }
     };
@@ -56,7 +57,12 @@ fn probe_one_cli(name: &str, prog: &str, args: &[&str], wait_ms: u64) -> CliConp
     let _ = mgr.write_input(&pane_id, "sp04-probe", b"\x03");
     std::thread::sleep(Duration::from_millis(400));
     let snap = mgr.snapshot_from_seq(&pane_id, 0).unwrap();
-    let ctrl_c_or_kill_clean = mgr.kill_pane(&pane_id).is_ok();
+    let (process_tree_kill_ok, kill_error) = match mgr.kill_pane(&pane_id) {
+        Ok(()) => (true, None),
+        Err(e) if e.starts_with("pane_already_exited") => (true, None),
+        Err(e) => (false, Some(e)),
+    };
+    let _ = mgr.remove_pane(&pane_id);
 
     CliConptyProbeResult {
         cli: name.to_string(),
@@ -65,14 +71,11 @@ fn probe_one_cli(name: &str, prog: &str, args: &[&str], wait_ms: u64) -> CliConp
         emitted_bytes: snap.total_bytes_emitted,
         has_ansi_escape: snap.text_tail.contains('\x1b'),
         resize_accepted,
-        ctrl_c_or_kill_clean,
+        process_tree_kill_ok,
+        kill_error,
         elapsed_ms: t0.elapsed().as_millis(),
         sanitized_sample: redact_sample(&snap.text_tail),
-        note: if snap.total_bytes_emitted > 0 {
-            "ConPTY interactive session emitted live ANSI/TTY output without TERM=dumb or non-TTY hang".to_string()
-        } else {
-            "ConPTY spawned & resized cleanly; CLI awaited input/startup within probe window".to_string()
-        },
+        scope_note: "Startup ANSI & resize IPC verified ONLY; full interactive prompt roundtrip, IME input, and UI-close survival are NOT claimed from this smoke probe".to_string(),
     }
 }
 
@@ -117,7 +120,7 @@ fn main() {
         let payload = serde_json::json!({
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
-            "pty_backend": "Windows ConPTY via portable-pty 0.8",
+            "pty_backend": "Windows ConPTY via portable-pty 0.8 + Win32 KillOnCloseJob",
             "results": results,
         });
         if let Some(p) = out_path.parent() {

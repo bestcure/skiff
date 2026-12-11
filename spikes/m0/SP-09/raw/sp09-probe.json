@@ -3,16 +3,21 @@
   "macos_status": "Blocked (untested on Apple Silicon host; see docs/verification/macos-platform-repro.md)",
   "os": "windows",
   "probe": {
-    "airspaceConstraintNote": "Native child HWND WebView2 draws above DOM layers; hide()/show() overlay suppression or separate fallback preview window is required when DOM modals overlap the preview pane.",
-    "backgroundTickProgressedWhileInactive": true,
+    "airspaceConstraintNote": "Probe verifies Tauri IPC child WebView2 attach/move/hide/show and visible fallback window lifecycle; native HWND Z-order/focus/keyboard pixel routing still requires interactive desktop verification in M4.",
     "childWebviewAttachOk": true,
     "childWebviewHideShowOverlayWorkaroundOk": true,
     "childWebviewMoveOk": true,
     "error": null,
-    "fallbackWindowOk": true,
+    "fallbackWindowCloseOk": true,
+    "fallbackWindowVisibleOk": true,
+    "hiddenGitTickAfter": 10,
+    "hiddenGitTickBefore": 6,
+    "hiddenGitTickProgressedWhileInactive": true,
     "layoutJsonBytes": 1015,
     "panelCountBefore": 5,
     "panelCountRestored": 5,
-    "roundtripEqual": true
+    "resizeObserverMoveCount": 1,
+    "roundtripEqual": true,
+    "structuralLayoutRoundtripOk": true
   }
 }

@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, State, Url, WebviewBuilder, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, LogicalPosition, LogicalSize, Manager, State, Url, WebviewBuilder, WebviewUrl,
+    WebviewWindowBuilder,
+};
 
 struct Sp09State {
     probe_mode: bool,
@@ -17,13 +20,25 @@ struct Sp09ProbePayload {
     panel_count_restored: usize,
     layout_json_bytes: usize,
     roundtrip_equal: bool,
-    background_tick_progressed_while_inactive: bool,
+    structural_layout_roundtrip_ok: bool,
+    hidden_git_tick_before: usize,
+    hidden_git_tick_after: usize,
+    hidden_git_tick_progressed_while_inactive: bool,
+    resize_observer_move_count: usize,
     child_webview_attach_ok: bool,
     child_webview_move_ok: bool,
     child_webview_hide_show_overlay_workaround_ok: bool,
-    fallback_window_ok: bool,
+    fallback_window_visible_ok: bool,
+    fallback_window_close_ok: bool,
     airspace_constraint_note: String,
     error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FallbackWindowResult {
+    visible_ok: bool,
+    close_ok: bool,
 }
 
 fn start_embedded_preview_http() -> String {
@@ -123,7 +138,10 @@ async fn set_child_preview_visible(
 }
 
 #[tauri::command]
-async fn open_fallback_preview_window(app: AppHandle, state: State<'_, Sp09State>) -> Result<(), String> {
+async fn open_fallback_preview_window(
+    app: AppHandle,
+    state: State<'_, Sp09State>,
+) -> Result<FallbackWindowResult, String> {
     log_probe_line(&state.out_dir, "IPC open_fallback_preview_window entered");
     if let Some(w) = app.get_webview_window("fallback-preview") {
         w.close().map_err(|e| e.to_string())?;
@@ -139,12 +157,18 @@ async fn open_fallback_preview_window(app: AppHandle, state: State<'_, Sp09State
     )
     .title("Skiff Fallback Preview Window")
     .inner_size(480.0, 320.0)
-    .visible(false)
+    .visible(true)
     .build()
     .map_err(|e| e.to_string())?;
-    let _ = win.close();
-    log_probe_line(&state.out_dir, "IPC open_fallback_preview_window succeeded");
-    Ok(())
+
+    let visible_ok = win.is_visible().map_err(|e| e.to_string())?;
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    win.close().map_err(|e| e.to_string())?;
+    log_probe_line(&state.out_dir, "IPC open_fallback_preview_window visible+close succeeded");
+    Ok(FallbackWindowResult {
+        visible_ok,
+        close_ok: true,
+    })
 }
 
 #[tauri::command]

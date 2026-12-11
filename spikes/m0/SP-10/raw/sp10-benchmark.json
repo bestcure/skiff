@@ -1,31 +1,61 @@
 {
   "arch": "x86_64",
   "bounded_50_repo_fetch": {
+    "failed": 0,
     "max_configured_concurrency": 2,
     "observed_peak_concurrency": 2,
-    "total_ms": 4492.327
+    "succeeded": 50,
+    "total_ms": 4944.048
   },
-  "fixture_100k_gen_ms": 1688.165,
+  "fetch_failure_handled_gracefully": "git fetch 'file:///<TEMP_DIR>/does_not_exist_sp10.git' failed (exit=Some(128)): fatal: '<TEMP_DIR>/does_not_exist_sp10.git' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.",
+  "fixture_100k_gen_ms": 2159.43,
   "korean_diff_paths": [
     "한글_폴더/테스트_문서.txt"
   ],
+  "linear_100k_full_count_ms": {
+    "cli_no_cg_cold": 525.046,
+    "cli_no_cg_warm_p50": 518.745,
+    "cli_with_cg_cold": 132.67,
+    "cli_with_cg_warm_p50": 130.586,
+    "git2_cold": 958.396,
+    "git2_warm_p50": 967.517
+  },
+  "linear_100k_ordered_dag_first_500_ms": {
+    "cli_date_order_no_cg_cold": 462.621,
+    "cli_date_order_no_cg_warm_p50": 510.49,
+    "cli_date_order_with_cg_cold": 70.852,
+    "cli_date_order_with_cg_warm_p50": 77.306,
+    "commit_graph_write_ms": 805.102,
+    "git2_topo_time_cold": 867.655,
+    "git2_topo_time_warm_p50": 885.849
+  },
+  "linear_100k_sort_none_first_500_ms": {
+    "cli_cold": 63.236,
+    "cli_warm_p50": 61.085,
+    "git2_cold": 30.487,
+    "git2_warm_p50": 7.534
+  },
   "os": "windows",
-  "revwalk_first_500_ms": {
-    "cli_p50": 51.916,
-    "cli_p95": 60.9,
-    "git2_p50": 658.352,
-    "git2_p95": 687.554
+  "parity_assertions": {
+    "linear_100k_sort_none_500_oid_exact_eq": true,
+    "linear_100k_topo_time_vs_date_order_500_oid_exact_eq": true,
+    "skewed_merge_topo_time_vs_date_order_500_oid_exact_order_eq": true,
+    "skewed_merge_topo_time_vs_date_order_500_oid_set_eq": true
   },
-  "revwalk_full_100k_ms": {
-    "cli_p50": 353.751,
-    "cli_p95": 355.892,
-    "git2_p50": 661.843,
-    "git2_p95": 712.827
+  "skewed_merge_first_500_ms": {
+    "cli_date_order_cold": 88.346,
+    "cli_date_order_warm_p50": 88.038,
+    "git2_topo_time_cold": 59.625,
+    "git2_topo_time_warm_p50": 40.499
   },
+  "skewed_merge_repo_commits": 4201,
   "workspace_50_repos_status_scan_ms": {
-    "cli_p50": 2515.766,
+    "cli_cold": 3691.486,
+    "cli_warm_p50": 3238.774,
     "dirty_repo_count": 10,
-    "git2_p50": 175.251
+    "git2_cold": 1748.181,
+    "git2_warm_p50": 236.968
   },
+  "worktree_clean_remove_without_force_ok": true,
   "worktree_dirty_guard_verified": true
 }

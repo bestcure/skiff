@@ -2,10 +2,8 @@
   "config": {
     "argv": [
       "C:\\Program Files\\nodejs\\node.exe",
-      "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\node_modules\\@playwright\\test\\cli.js",
-      "test",
-      "--config=playwright.config.mjs",
-      "honest-failure-test/honest-failure.spec.mjs"
+      "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\node_modules\\.pnpm\\@playwright+test@1.66.0\\node_modules\\@playwright\\test\\cli.js",
+      "test"
     ],
     "configFile": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\playwright.config.mjs",
     "rootDir": "<WORKTREE_ROOT>/spikes/m0/SP-11/tests",
@@ -18,14 +16,18 @@
     "grep": {},
     "grepInvert": null,
     "maxFailures": 0,
-    "metadata": {},
+    "metadata": {
+      "actualWorkers": 1
+    },
     "preserveOutput": "always",
     "projects": [
       {
         "outputDir": "<WORKTREE_ROOT>/spikes/m0/SP-11/test-results",
         "repeatEach": 1,
         "retries": 0,
-        "metadata": {},
+        "metadata": {
+          "actualWorkers": 1
+        },
         "id": "",
         "name": "",
         "testDir": "<WORKTREE_ROOT>/spikes/m0/SP-11/tests",
@@ -43,7 +45,9 @@
         "outputDir": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\test-results",
         "repeatEach": 1,
         "retries": 0,
-        "metadata": {},
+        "metadata": {
+          "actualWorkers": 1
+        },
         "name": "",
         "testDir": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\tests",
         "snapshotDir": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\tests",
@@ -85,17 +89,123 @@
     "workers": 6,
     "webServer": null
   },
-  "suites": [],
-  "errors": [
+  "suites": [
     {
-      "message": "Error: No tests found.\nMake sure that arguments are regular expressions matching test files.\nYou may need to escape symbols like \"$\" or \"*\" and quote the arguments.",
-      "stack": "Error: No tests found.\nMake sure that arguments are regular expressions matching test files.\nYou may need to escape symbols like \"$\" or \"*\" and quote the arguments."
+      "title": "visual-review.spec.mjs",
+      "file": "visual-review.spec.mjs",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "responsive capture across desktop, compact, and 2x mobile with zero horizontal overflow",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3909,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-11T08:59:10.378Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "04e3babf867a5eb62504-1fa2447799af8ab6eaa2",
+          "file": "visual-review.spec.mjs",
+          "line": 18,
+          "column": 1
+        },
+        {
+          "title": "region clip capture at DPR=2 produces exact physical pixel crop",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1152,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-11T08:59:14.863Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "04e3babf867a5eb62504-a917ef5b365b34a962cf",
+          "file": "visual-review.spec.mjs",
+          "line": 49,
+          "column": 1
+        },
+        {
+          "title": "annotation coordinate transform, full-box pixel redaction, and safe feedback bundle export",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "",
+              "projectName": "",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 1853,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-11T08:59:16.035Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "04e3babf867a5eb62504-1708fe03ec8c6d64ffab",
+          "file": "visual-review.spec.mjs",
+          "line": 93,
+          "column": 1
+        }
+      ]
     }
   ],
+  "errors": [],
   "stats": {
-    "startTime": "2026-12-11T04:21:05.634Z",
-    "duration": 15.40300000000002,
-    "expected": 0,
+    "startTime": "2026-12-11T08:59:08.530Z",
+    "duration": 9943.841999999999,
+    "expected": 3,
     "skipped": 0,
     "unexpected": 0,
     "flaky": 0

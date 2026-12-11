@@ -1,14 +1,15 @@
 use sp08_os_isolation::{
-    evaluate_unattended_execution, resolve_confined_worktree_path, sha256_str, ApprovalRegistry,
-    ApprovalToken, EnforcementLevel, PermissionProfile, UnattendedDecision,
+    evaluate_delegated_execution, evaluate_unattended_execution, resolve_confined_worktree_path,
+    ApprovalRegistry, EnforcementLevel, PermissionProfile, UnattendedDecision,
 };
+use std::path::PathBuf;
 use std::process::Command;
 
 #[cfg(windows)]
-use sp08_os_isolation::KillOnCloseJob;
+use sp08_os_isolation::{open_confined_readonly_file, KillOnCloseJob};
 
 #[test]
-fn path_traversal_ntfs_junction_and_secret_escape_are_blocked() {
+fn path_traversal_relative_cwd_bypass_hardlink_reparse_and_secrets_blocked() {
     let base = std::env::current_dir()
         .unwrap()
         .join("tmp")
@@ -24,23 +25,32 @@ fn path_traversal_ntfs_junction_and_secret_escape_are_blocked() {
     std::fs::write(outside.join("host_secret.txt"), b"OUTSIDE").unwrap();
     std::fs::write(secrets.join("vault.key"), b"KEY").unwrap();
 
-    // Valid relative path inside worktree succeeds
-    assert!(resolve_confined_worktree_path(&worktree, Some(&secrets), &worktree.join("allowed.txt")).is_ok());
-    // Parent traversal `..` outside worktree fails
+    // Valid relative path INSIDE worktree succeeds when anchored to worktree (even if cwd != worktree)
     assert!(resolve_confined_worktree_path(
         &worktree,
         Some(&secrets),
-        &worktree.join("..").join("outside_worktree").join("host_secret.txt")
+        &PathBuf::from("allowed.txt")
     )
-    .is_err());
-    // Secret path inside or outside fails
-    assert!(resolve_confined_worktree_path(&worktree, Some(&secrets), &secrets.join("vault.key")).is_err());
-    std::fs::write(worktree.join("leaked.pem"), b"PEM").unwrap();
-    assert!(resolve_confined_worktree_path(&worktree, Some(&secrets), &worktree.join("leaked.pem")).is_err());
+    .is_ok());
 
-    // NTFS directory junction escape inside worktree pointing outside is canonicalized & blocked
+    // Relative path existing relative to process cwd MUST be anchored to worktree and blocked!
+    let rel_existing_escape = PathBuf::from("..")
+        .join("outside_worktree")
+        .join("host_secret.txt");
+    assert!(resolve_confined_worktree_path(&worktree, Some(&secrets), &rel_existing_escape).is_err());
+
+    // Extended secret patterns (.env, .env.local, id_rsa, credentials.json, .pfx, .key, .pem)
+    for sec_name in [".env", ".env.production", "id_rsa", "credentials.json", "cert.pfx", "leaked.pem"] {
+        let p = worktree.join(sec_name);
+        std::fs::write(&p, b"SECRET").unwrap();
+        let err = resolve_confined_worktree_path(&worktree, Some(&secrets), &p)
+            .expect_err("secret filename MUST be blocked");
+        assert!(err.contains("secret_component_blocked"), "unexpected err for {}: {}", sec_name, err);
+    }
+
     #[cfg(windows)]
     {
+        // NTFS directory junction escape inside worktree pointing outside is blocked
         let junction = worktree.join("escape_link");
         let mk = Command::new("cmd")
             .args([
@@ -60,6 +70,29 @@ fn path_traversal_ntfs_junction_and_secret_escape_are_blocked() {
         )
         .expect_err("NTFS junction pointing outside worktree MUST be blocked");
         assert!(err.contains("path_escape_blocked"));
+
+        // Handle-based confined open rejects NTFS hardlink pointing to outside secret!
+        let hardlink_inside = worktree.join("hardlinked_secret.txt");
+        let hl = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/H",
+                &hardlink_inside.display().to_string(),
+                &outside.join("host_secret.txt").display().to_string(),
+            ])
+            .output()
+            .unwrap();
+        assert!(hl.status.success(), "mklink /H failed");
+        let hl_err = open_confined_readonly_file(&worktree, Some(&secrets), &hardlink_inside)
+            .expect_err("hardlink with nNumberOfLinks > 1 MUST be rejected by open_confined_readonly_file");
+        assert!(hl_err.contains("hardlink_escape_blocked"), "got {}", hl_err);
+
+        // Normal unlinked file succeeds via open_confined_readonly_file
+        let (_f, canon) =
+            open_confined_readonly_file(&worktree, Some(&secrets), &PathBuf::from("allowed.txt"))
+                .expect("normal inside file opens via handle validator");
+        assert!(canon.ends_with("allowed.txt"));
     }
 
     let _ = std::fs::remove_dir_all(&base);
@@ -67,7 +100,7 @@ fn path_traversal_ntfs_junction_and_secret_escape_are_blocked() {
 
 #[cfg(windows)]
 #[test]
-fn windows_job_object_terminates_parent_and_grandchild_zero_orphans() {
+fn windows_suspended_job_spawn_terminates_parent_and_grandchild_zero_orphans() {
     let base = std::env::current_dir()
         .unwrap()
         .join("tmp")
@@ -81,14 +114,13 @@ fn windows_job_object_terminates_parent_and_grandchild_zero_orphans() {
         "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-Command','Start-Sleep -Seconds 30') -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{}', [string]$p.Id); Start-Sleep -Seconds 30",
         pid_file.display().to_string().replace('\'', "''")
     );
-    let mut parent = Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", &ps_cmd])
-        .spawn()
-        .unwrap();
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-Command", &ps_cmd]);
+    let mut parent = job
+        .spawn_suspended_in_job(&mut cmd)
+        .expect("spawn_suspended_in_job binds before any thread executes");
     let parent_pid = parent.id();
-    job.assign_pid(parent_pid).expect("assign parent to job");
 
-    // Wait until grandchild PID file is written
     let start = std::time::Instant::now();
     while !pid_file.exists() {
         assert!(start.elapsed() < std::time::Duration::from_secs(10), "timed out waiting for grandchild pid");
@@ -96,7 +128,6 @@ fn windows_job_object_terminates_parent_and_grandchild_zero_orphans() {
     }
     let grandchild_pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
 
-    // Closing the Job Object kills BOTH parent & grandchild immediately!
     drop(job);
     let _ = parent.wait();
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -118,56 +149,104 @@ fn windows_job_object_terminates_parent_and_grandchild_zero_orphans() {
 }
 
 #[test]
-fn exact_approval_single_use_tamper_expiry_and_unattended_policy_gate() {
+fn server_issued_approval_actor_binding_delegation_ceiling_and_custom_gate() {
     let base = std::env::current_dir().unwrap();
-    let token = ApprovalToken {
-        approval_id: "apr-001".to_string(),
-        command_sha256: sha256_str("git push origin feat/x"),
-        target_canon_sha256: sha256_str(&base.display().to_string()),
-        revision_sha: "abc1234".to_string(),
-        expires_at_ms: 10_000,
-    };
     let mut reg = ApprovalRegistry::new();
+    let approval_id = reg.issue_approval(
+        "worker-alpha",
+        "git push origin feat/x",
+        &base,
+        "abc1234",
+        10_000,
+    );
 
-    // Revision tamper fails
+    // Forged/unknown ID fails
     assert!(reg
-        .consume_exact(&token, "git push origin feat/x", &base, "OTHER_SHA", 5_000)
+        .consume_exact(
+            "apr-forged",
+            "worker-alpha",
+            "git push origin feat/x",
+            &base,
+            "abc1234",
+            5_000,
+        )
+        .unwrap_err()
+        .contains("approval_unknown_or_forged"));
+
+    // Cross-actor theft/delegation swap fails
+    assert!(reg
+        .consume_exact(
+            &approval_id,
+            "worker-beta",
+            "git push origin feat/x",
+            &base,
+            "abc1234",
+            5_000,
+        )
+        .unwrap_err()
+        .contains("approval_actor_mismatch"));
+
+    // Revision tamper, command tamper, expired fail
+    assert!(reg
+        .consume_exact(&approval_id, "worker-alpha", "git push origin feat/x", &base, "OTHER_SHA", 5_000)
         .is_err());
-    // Command tamper fails
     assert!(reg
-        .consume_exact(&token, "git push --force origin main", &base, "abc1234", 5_000)
+        .consume_exact(&approval_id, "worker-alpha", "git push --force origin main", &base, "abc1234", 5_000)
         .is_err());
-    // Expired fails
     assert!(reg
-        .consume_exact(&token, "git push origin feat/x", &base, "abc1234", 10_001)
+        .consume_exact(&approval_id, "worker-alpha", "git push origin feat/x", &base, "abc1234", 10_001)
         .is_err());
-    // Valid once succeeds
+
+    // Exact authorized consumption succeeds once
     assert!(reg
-        .consume_exact(&token, "git push origin feat/x", &base, "abc1234", 5_000)
+        .consume_exact(&approval_id, "worker-alpha", "git push origin feat/x", &base, "abc1234", 5_000)
         .is_ok());
-    // Replay of spent approval fails!
+    // Replay fails
     assert!(reg
-        .consume_exact(&token, "git push origin feat/x", &base, "abc1234", 5_000)
-        .is_err());
+        .consume_exact(&approval_id, "worker-alpha", "git push origin feat/x", &base, "abc1234", 5_000)
+        .unwrap_err()
+        .contains("approval_replay_rejected"));
 
-    // Unattended Autonomous execution gate
+    // Unattended Autonomous & Custom denied below L2
     assert!(matches!(
-        evaluate_unattended_execution(PermissionProfile::Autonomous, EnforcementLevel::L0None),
+        evaluate_unattended_execution(PermissionProfile::Autonomous, EnforcementLevel::L1ProcessTreeAndPathAcl),
         UnattendedDecision::DenyUnattended(_)
     ));
     assert!(matches!(
-        evaluate_unattended_execution(
+        evaluate_unattended_execution(PermissionProfile::Custom, EnforcementLevel::L1ProcessTreeAndPathAcl),
+        UnattendedDecision::DenyUnattended(_)
+    ));
+    assert_eq!(
+        evaluate_unattended_execution(PermissionProfile::Custom, EnforcementLevel::L2OsSandbox),
+        UnattendedDecision::Allow
+    );
+
+    // Delegation ceiling prevents subagent escalation beyond parent
+    assert!(matches!(
+        evaluate_delegated_execution(
+            PermissionProfile::Balanced,
             PermissionProfile::Autonomous,
-            EnforcementLevel::L1ProcessTreeAndPathAcl
+            EnforcementLevel::L3ContainerVm,
+            false
+        ),
+        UnattendedDecision::DenyUnattended(_)
+    ));
+    assert!(matches!(
+        evaluate_delegated_execution(
+            PermissionProfile::ReadOnly,
+            PermissionProfile::Custom,
+            EnforcementLevel::L3ContainerVm,
+            false
         ),
         UnattendedDecision::DenyUnattended(_)
     ));
     assert_eq!(
-        evaluate_unattended_execution(PermissionProfile::Autonomous, EnforcementLevel::L2OsSandbox),
-        UnattendedDecision::Allow
-    );
-    assert_eq!(
-        evaluate_unattended_execution(PermissionProfile::Autonomous, EnforcementLevel::L3ContainerVm),
+        evaluate_delegated_execution(
+            PermissionProfile::Balanced,
+            PermissionProfile::ReadOnly,
+            EnforcementLevel::L1ProcessTreeAndPathAcl,
+            true
+        ),
         UnattendedDecision::Allow
     );
 }

@@ -1,43 +1,46 @@
 {
   "arch": "x86_64",
   "os": "windows",
-  "pty_backend": "Windows ConPTY via portable-pty 0.8",
+  "pty_backend": "Windows ConPTY via portable-pty 0.8 + Win32 KillOnCloseJob",
   "results": [
     {
       "cli": "claude",
       "command": "claude",
       "conpty_spawn_ok": true,
-      "ctrl_c_or_kill_clean": true,
-      "elapsed_ms": 3728,
+      "elapsed_ms": 3743,
       "emitted_bytes": 3383,
       "has_ansi_escape": true,
-      "note": "ConPTY interactive session emitted live ANSI/TTY output without TERM=dumb or non-TTY hang",
+      "kill_error": null,
+      "process_tree_kill_ok": true,
       "resize_accepted": true,
-      "sanitized_sample": "<ESC>[?9001h<ESC>[?1004h<ESC>[?25l<ESC>[2J<ESC>[m<ESC>[H<ESC>]0;claude\u0007<ESC>[?25h<ESC>[?2004h<ESC>[?2031h<ESC>[?1004h<ESC>[>0q<ESC>[?u<ESC>]7501;?\u0007<ESC>[?25l<ESC>[38;2;255;193;7m\r\n────────────────────────────────────────────────────────────────────────────────<ESC>[1m<ESC>[3;2HAc"
+      "sanitized_sample": "<ESC>[?9001h<ESC>[?1004h<ESC>[?25l<ESC>[2J<ESC>[m<ESC>[H<ESC>]0;claude\u0007<ESC>[?25h<ESC>[?2004h<ESC>[?2031h<ESC>[?1004h<ESC>[>0q<ESC>[?u<ESC>]7501;?\u0007<ESC>[?25l<ESC>[38;2;255;193;7m\r\n────────────────────────────────────────────────────────────────────────────────<ESC>[1m<ESC>[3;2HAc",
+      "scope_note": "Startup ANSI & resize IPC verified ONLY; full interactive prompt roundtrip, IME input, and UI-close survival are NOT claimed from this smoke probe"
     },
     {
       "cli": "codex",
       "command": "node C:\\Users\\<REDACTED_USER>\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js",
       "conpty_spawn_ok": true,
-      "ctrl_c_or_kill_clean": true,
-      "elapsed_ms": 3724,
-      "emitted_bytes": 6249,
+      "elapsed_ms": 3726,
+      "emitted_bytes": 6192,
       "has_ansi_escape": true,
-      "note": "ConPTY interactive session emitted live ANSI/TTY output without TERM=dumb or non-TTY hang",
+      "kill_error": null,
+      "process_tree_kill_ok": true,
       "resize_accepted": true,
-      "sanitized_sample": "<ESC>[?9001h<ESC>[?1004h<ESC>[?2004h<ESC>[?25l<ESC>[2J<ESC>[m<ESC>[H<ESC>]0;C:\\Program Files\\nodejs\\node.EXE\u0007<ESC>[?25h<ESC>[?2026h<ESC>[?25l<ESC>[?1049h<ESC>[?1007l<ESC>[?1003;1006h<ESC>[?2026h<ESC>[?2026l<ESC>[?2026l<ESC>[?2026h<ESC>[?2026l<ESC>[?2026h<ESC>[?2026l<ESC>[?2026h<E"
+      "sanitized_sample": "<ESC>[?9001h<ESC>[?1004h<ESC>[?2004h<ESC>[?25l<ESC>[2J<ESC>[m<ESC>[H<ESC>]0;C:\\Program Files\\nodejs\\node.EXE\u0007<ESC>[?25h<ESC>[?2026h<ESC>[?25l<ESC>[?1049h<ESC>[?1007l<ESC>[?1003;1006h<ESC>[?2026h<ESC>[?2026l<ESC>[?2026l<ESC>[?2026h<ESC>[?2026l<ESC>[?2026h<ESC>[?2026l<ESC>[?2026h<E",
+      "scope_note": "Startup ANSI & resize IPC verified ONLY; full interactive prompt roundtrip, IME input, and UI-close survival are NOT claimed from this smoke probe"
     },
     {
       "cli": "agy",
       "command": "C:\\Users\\<REDACTED_USER>\\AppData\\Local\\agy\\bin\\agy.exe",
       "conpty_spawn_ok": true,
-      "ctrl_c_or_kill_clean": true,
-      "elapsed_ms": 3723,
-      "emitted_bytes": 2427,
+      "elapsed_ms": 3720,
+      "emitted_bytes": 2763,
       "has_ansi_escape": true,
-      "note": "ConPTY interactive session emitted live ANSI/TTY output without TERM=dumb or non-TTY hang",
+      "kill_error": null,
+      "process_tree_kill_ok": true,
       "resize_accepted": true,
-      "sanitized_sample": "<ESC>[?9001h<ESC>[?1004h<ESC>]7501;?\u0007<ESC>[?25l<ESC>[2J<ESC>[m<ESC>[H<ESC>]0;C:\\Users\\<REDACTED_USER>\\AppData\\Local\\agy\\bin\\agy.exe\u0007<ESC>[?25h<ESC>[>4m<ESC>[?1049h<ESC>[?2004h<ESC>[>4;2m<ESC>[>5u<ESC>[?u<ESC>[2J<ESC>[33m<ESC>[1mAccessing workspace:<ESC>[m<ESC>[K\r\n<ESC>[K<ESC>[1m\r"
+      "sanitized_sample": "<ESC>[?9001h<ESC>[?1004h<ESC>]7501;?\u0007<ESC>[?25l<ESC>[2J<ESC>[m<ESC>[H<ESC>]0;C:\\Users\\<REDACTED_USER>\\AppData\\Local\\agy\\bin\\agy.exe\u0007<ESC>[?25h<ESC>[>4m<ESC>[?1049h<ESC>[?2004h<ESC>[>4;2m<ESC>[>5u<ESC>[?u<ESC>[2J<ESC>[K\r\n     <ESC>[38;5;179m▄<ESC>[38;5;208m<ESC>[48;5;208m▀<ESC>[38",
+      "scope_note": "Startup ANSI & resize IPC verified ONLY; full interactive prompt roundtrip, IME input, and UI-close survival are NOT claimed from this smoke probe"
     }
   ]
 }

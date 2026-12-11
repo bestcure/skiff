@@ -2,9 +2,10 @@
   "config": {
     "argv": [
       "C:\\Program Files\\nodejs\\node.exe",
-      "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\node_modules\\@playwright\\test\\cli.js",
+      "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\node_modules\\.pnpm\\@playwright+test@1.66.0\\node_modules\\@playwright\\test\\cli.js",
       "test",
-      "--config=honest-failure-test/playwright.honest.mjs"
+      "-c",
+      "honest-failure-test/playwright.honest.mjs"
     ],
     "configFile": "<WORKTREE_ROOT>\\spikes\\m0\\SP-11\\honest-failure-test\\playwright.honest.mjs",
     "rootDir": "<WORKTREE_ROOT>/spikes/m0/SP-11/honest-failure-test",
@@ -109,7 +110,7 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "failed",
-                  "duration": 897,
+                  "duration": 1158,
                   "error": {
                     "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoContain\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // indexOf\u001b[22m\n\nExpected substring: \u001b[32m\"NONEXISTENT_PASS_FABRICATION_TOKEN\"\u001b[39m\nReceived string:    \u001b[31m\"Visual Review Target: Check Lavender Dark alignment & redaction\"\u001b[39m",
                     "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoContain\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // indexOf\u001b[22m\n\nExpected substring: \u001b[32m\"NONEXISTENT_PASS_FABRICATION_TOKEN\"\u001b[39m\nReceived string:    \u001b[31m\"Visual Review Target: Check Lavender Dark alignment & redaction\"\u001b[39m\n    at <WORKTREE_ROOT>\\spikes\\m0\\SP-11\\honest-failure-test\\honest-failure.spec.mjs:17:16",
@@ -133,7 +134,7 @@
                   "stdout": [],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-11T08:13:52.677Z",
+                  "startTime": "2026-12-11T08:59:23.468Z",
                   "annotations": [],
                   "attachments": [
                     {
@@ -167,8 +168,8 @@
   ],
   "errors": [],
   "stats": {
-    "startTime": "2026-12-11T08:13:52.068Z",
-    "duration": 2194.0879999999997,
+    "startTime": "2026-12-11T08:59:22.599Z",
+    "duration": 3545.068,
     "expected": 0,
     "skipped": 0,
     "unexpected": 1,

@@ -37,7 +37,7 @@ fitAddon.fit();
 const initialSize = { cols: term.cols, rows: term.rows };
 
 term.write("\x1b[38;2;197;200;237mSkiff SP-04 Lavender Terminal\x1b[0m\r\n");
-term.write("한글 UTF-8 IME/폭 테스트: 가나다라마바사 [COMPLETE]\r\n");
+term.write("한글 UTF-8 출력/폭 테스트: 가나다라마바사 [COMPLETE]\r\n");
 
 // Expose synchronous probe helpers for Playwright browser test
 (window as any).__SP04_XTERM__ = {

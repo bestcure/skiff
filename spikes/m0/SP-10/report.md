@@ -3,32 +3,34 @@
 - **Spike ID**: SP-10
 - **Branch / Worktree**: `spike/m0-wave2` (`.orchestration/worktrees/wave2`, isolated from Track A)
 - **Environment**: Windows 11 (`x86_64`), Rust `1.100.1`, `git2 0.19.0` (`libgit2 1.8.1`), `git 2.52.0`
-- **Verdict**: **Validated with Constraints** (Hybrid engine verified empirically: `git2` is `14.3x` faster than `git` CLI on 50-repo status scans [`175.25ms` vs `2,515.77ms`] and preserves UTF-8 Korean diff paths; `git` CLI is `12.7x` faster on first-500 revwalk of a 100k-commit repo [`51.92ms` vs `658.35ms`] and avoids `libgit2` topological pre-sort overhead; dirty/untracked worktree deletion guard and max-2 bounded concurrent fetch passed)
+- **Verdict**: **Validated with Constraints** (Apples-to-apples matched-sort benchmarks with exact 500-OID order parity verified across 100k linear & 4,201-commit / 300-merge skewed DAGs: `git2` leads warm 50-repo status [`236.97ms` vs `3,238.77ms`, `13.7x`] and unsorted first-500 revwalk [`7.53ms` vs `61.09ms`, `8.1x`], whereas commit-graph-backed `git rev-list --date-order -n 500` leads 100k topological+date-ordered graph slices [`77.31ms` vs `885.85ms`, `11.5x`]; clean `--no-force` removal, dirty worktree protection, Korean UTF-8 diff paths, `GIT_TERMINAL_PROMPT=0` offline failure handling, and max-2 bounded concurrent fetch passed; Hybrid candidate remains provisional pending M6/license review of `libgit2` linking exception vs Apache-2.0)
 
 ## 1. Objective
-Benchmark native `git2` (`libgit2`) vs `git` CLI on a synthetic 100,000-commit repository (including Korean UTF-8 paths) and a 50-repository workspace with local bare remotes, while verifying worktree dirty/untracked deletion protection and bounded concurrent fetch (`max = 2`).
+Benchmark matched sorting semantics (`Sort::NONE` vs `git rev-list`, `Sort::TOPOLOGICAL|TIME` vs `git rev-list --date-order`, cold vs warm, no commit-graph vs `git commit-graph write --reachable`) with strict 500-OID vector equality across a 100k linear repo (with Korean UTF-8 paths) and a 4,201-commit / 300-merge skewed-timestamp DAG, plus a 50-repo workspace status scan, safe worktree removal (`--force` omitted unless `force=true`), offline fetch failure handling, and bounded concurrent fetch (`max = 2`).
 
 ## 2. Commands & Fixtures
 - Crate: [`spikes/m0/SP-10/`](.) (`Cargo.toml`, `src/lib.rs`, `src/main.rs`)
-- Disposable fixture generated in `tmp/` (`git fast-import` 100k commits in `1,688.17ms` + 50 bare/working clones, cleaned up automatically after benchmark run).
-- Executed command (Release build):
+- Disposable fixture generated in `tmp/` (`git fast-import` 100k linear repo in `2,159.43ms`, 4,201-commit / 300-merge skewed repo, and 50 bare/working clones, cleaned up automatically after benchmark run).
+- Executed command (Release build, 0 warnings):
   ```powershell
   . .\scripts\env-msvc.ps1
-  cargo run --release --manifest-path .\spikes\m0\SP-10\Cargo.toml -- --run-sp10 .\spikes\m0\SP-10\raw .\spikes\m0\SP-10\tmp
+  cargo run --release --manifest-path .\spikes\m0\SP-10\Cargo.toml -- --run-sp10 .\spikes\m0\SP-10\raw <TEMP_DIR>\sp10-tmp
   ```
 
 ## 3. Expected vs Observed
 
 | Scenario | Expected | Observed (`raw/sp10-benchmark.json`) |
 |---|---|---|
-| 100k-Commit First-500 Revwalk (5 runs) | Compare paginated history graph cold/warm latency | **`git` CLI**: `p50 = 51.92ms` (`p95 = 60.90ms`); **`git2` (`Sort::TOPOLOGICAL \| TIME`)**: `p50 = 658.35ms` (`p95 = 687.55ms`) |
-| 100k-Commit Full Revwalk Count (5 runs) | Verify exact `100,000` count parity | **`git rev-list --count`**: `p50 = 353.75ms` (`p95 = 355.89ms`); **`git2`**: `p50 = 661.84ms` (`p95 = 712.83ms`) |
-| 50-Repo Status Scan (`10` dirty repos) | Measure multi-repo background polling efficiency | **`git2` `statuses()`**: **`p50 = 175.25ms`** (`~3.5ms/repo`); **`git status --porcelain`**: **`p50 = 2,515.77ms`** (**`14.3x` slower due to 50 process spawns**) |
-| Korean UTF-8 Tree Diff (`git2`) | Detect `한글_폴더/테스트_문서.txt` without octal escaping | Passed (`korean_diff_paths: ["한글_폴더/테스트_문서.txt"]`) |
-| Dirty/Untracked Worktree Deletion Guard | Block `safe_remove_worktree(..., force=false)` when untracked file exists; remove cleanly when `force=true` | Passed (`RefusedDirty { modified_or_untracked: 1 }`, then `Deleted`) |
-| Bounded Concurrent Fetch (`50` repos, max `2`) | Enforce peak concurrency `<= 2` via Tokio semaphore | Passed (`observed_peak_concurrency = 2`, `total_ms = 4,492.33ms`) |
+| Parity Assertions (500-OID Order & Set Equality) | Exact `git2` vs `git` CLI vector match across linear `Sort::NONE`, linear `TOPOLOGICAL\|TIME` vs `--date-order`, and 300-merge skewed DAG | **All `true`** (`exact_eq: true`, `exact_order_eq: true`) |
+| 100k Unsorted First-500 (`Sort::NONE` vs `git rev-list -n 500`) | Matched unsorted stream, cold vs warm | **`git2`**: `30.49ms` cold / **`7.53ms` warm p50**; **`git` CLI**: `63.24ms` cold / `61.09ms` warm p50 (`git2` **`8.1x` faster warm**) |
+| 100k Ordered DAG First-500 (`TOPOLOGICAL\|TIME` vs `--date-order`) | Matched DAG+date order with/without `commit-graph` (`805.10ms` write) | **`git2`**: `867.66ms` cold / `885.85ms` warm; **`CLI (no cg)`**: `462.62ms` cold / `510.49ms` warm; **`CLI (with commit-graph)`**: `70.85ms` cold / **`77.31ms` warm** (`11.5x` vs `git2`) |
+| Skewed 300-Merge 4.2k Graph First-500 (`TOPOLOGICAL\|TIME` vs `--date-order`) | Interleaved multi-branch merge DAG parity | **`git2`**: `59.63ms` cold / **`40.50ms` warm**; **`git` CLI**: `88.35ms` cold / `88.04ms` warm (`exact_order_eq: true`) |
+| 100k Full Count (`git2` vs `git rev-list --count`) | Exact `100,000` count | **`CLI (with cg)`**: `132.67ms` cold / `130.59ms` warm; **`CLI (no cg)`**: `518.75ms`; **`git2`**: `967.52ms` |
+| 50-Repo Status Scan (`10` dirty repos) | Compare `git2 statuses()` vs 50 `git status --porcelain` spawns | **`git2`**: `1,748.18ms` cold / **`236.97ms` warm**; **`CLI`**: `3,691.49ms` cold / `3,238.77ms` warm (`git2` **`13.7x` faster warm**) |
+| Korean UTF-8 Tree Diff & Worktree Guards (`force=false` / `true`) | `한글_폴더/테스트_문서.txt` intact; clean worktree deletes **without `--force`**; dirty worktree refused when `force=false` and deleted when `force=true` | Passed (`worktree_clean_remove_without_force_ok: true`, `RefusedDirty { modified_or_untracked: 1 }`, then `Deleted`) |
+| Offline/Missing Remote Error & Bounded Fetch (`max = 2`) | Missing/unauthenticated URL fails cleanly without hang (`GIT_TERMINAL_PROMPT=0`, zero panic); 50-repo fetch caps concurrency `<= 2` | Passed (`exit=Some(128)` error handled gracefully; `50 succeeded, 0 failed`, `peak=2`, `total=4,944.05ms`) |
 
 ## 4. Technical Constraints & Limitations
-1. **`libgit2-sys` Windows Static Link**: Building `git2` with `default-features = false` omits `advapi32` on MSVC, requiring explicit `#[cfg(windows)] #[link(name = "advapi32")]`.
-2. **Revwalk Sort Cost**: Passing `Sort::TOPOLOGICAL | Sort::TIME` to `git2::Revwalk` forces eager loading of the 100k-commit DAG (`658ms` even for `-n 500`), whereas `git rev-list -n 500` streams in `51.9ms`. Production M6 must avoid global `TOPOLOGICAL` sorting for paginated initial graph slices or pair `git2` status/diff/refs with `git` CLI for paginated revwalk, fetch, push, and worktree mutations.
-3. **Synthetic Fixture**: Benchmark commits are synthetic `fast-import` linear commits; complex multi-octopus merge graphs and remote SSH/HTTPS network latency must be benchmarked in M6/M10.
+1. **`libgit2-sys` Windows Static Link & Licensing**: Building `git2` with `default-features = false` omits `advapi32` on MSVC, requiring `#[cfg(windows)] #[link(name = "advapi32")]`. In addition, `git2`/`libgit2` uses `GPL-2.0-with-linking-exception`, which must pass Apache-2.0 OSS compatibility review (or be swapped cleanly for `gix` + `git` CLI) before final tech-stack lock.
+2. **Sort Semantics & Commit-Graph Impact**: Global `Sort::TOPOLOGICAL | Sort::TIME` on 100k commits without commit-graph eagerly walks the graph (`885.85ms`), whereas commit-graph-backed `git rev-list --date-order` slices first-500 in `77.31ms`. Conversely, for smaller 4.2k graphs or `Sort::NONE` first-page streams, in-process `git2` stays sub-45ms.
+3. **Authentication Edge Cases**: Offline non-existent `file://` fetch error handling (`GIT_TERMINAL_PROMPT=0`) was verified cleanly; real interactive SSH/HTTPS proxy failures on corporate networks remain for M6 integration tests.

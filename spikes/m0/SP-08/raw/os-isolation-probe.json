@@ -3,25 +3,59 @@
   "os": "windows",
   "probes": [
     {
-      "expected": "PermissionDenied on denied secret file",
-      "level": "L2OsSandbox",
-      "observed": "read denied cleanly (PermissionDenied)",
-      "probe": "windows_ntfs_acl_deny",
-      "status": "enforced"
+      "expected": "Single-file PermissionDenied primitive (NOT sufficient alone as L2 agent OS sandbox)",
+      "observed": "read denied (PermissionDenied); same-user principal remains unisolated without separate SID/AppContainer",
+      "probe": "windows_same_user_ntfs_acl_primitive",
+      "scope": "disposable_file_acl_primitive_only",
+      "status": "primitive_only",
+      "verified_level": "L1PrimitiveOnly"
     },
     {
-      "expected": "worktree writable, rootfs read-only, network=none blocked",
-      "level": "L3ContainerVm",
+      "expected": "Synthetic /work writable, rootfs read-only, network=none blocked; real claude/codex/agy binaries NOT run inside container",
       "observed": "ROOTFS_BLOCKED | NET_BLOCKED",
-      "probe": "docker_container_l3_isolation",
-      "status": "enforced"
+      "probe": "docker_alpine_l3_primitive",
+      "scope": "synthetic_alpine_container_only_not_real_agent_cli",
+      "status": "primitive_enforced_for_alpine_sh",
+      "verified_level": "L3PrimitiveOnly"
+    }
+  ],
+  "real_agent_isolation_matrix": [
+    {
+      "cli": "claude",
+      "real_cli_l2_l3_verified": false,
+      "reason": "CLI --restricted flag is tool-level only; host L2 AppContainer/L3 container execution for live claude is Not Verified",
+      "unattended_autonomous_decision": {
+        "DenyUnattended": "unattended Autonomous profile denied: verified enforcement L1ProcessTreeAndPathAcl < required L2OsSandbox"
+      },
+      "unattended_custom_decision": {
+        "DenyUnattended": "unattended Custom profile denied: verified enforcement L1ProcessTreeAndPathAcl < required L2OsSandbox"
+      },
+      "verified_os_level": "L1ProcessTreeAndPathAcl"
     },
     {
-      "expected": "Claude --restricted (tool-level only) & AGY --sandbox (timeout/unverified) restricted from unattended Autonomous unless wrapped in verified L2/L3 container; Codex -s read-only blocks writes only",
-      "level": "PolicyGate",
-      "observed": "evaluate_unattended_execution(Autonomous, L0|L1) -> DenyUnattended verified in unit tests",
-      "probe": "cli_unattended_autonomous_gate",
-      "status": "enforced"
+      "cli": "codex",
+      "real_cli_l2_l3_verified": false,
+      "reason": "codex -s read-only blocks disk writes only (does not satisfy L2 secret/network boundary); host L2/L3 container wrapper for live codex is Not Verified",
+      "unattended_autonomous_decision": {
+        "DenyUnattended": "unattended Autonomous profile denied: verified enforcement L1ProcessTreeAndPathAcl < required L2OsSandbox"
+      },
+      "unattended_custom_decision": {
+        "DenyUnattended": "unattended Custom profile denied: verified enforcement L1ProcessTreeAndPathAcl < required L2OsSandbox"
+      },
+      "verified_os_level": "L1ProcessTreeAndPathAcl"
+    },
+    {
+      "cli": "agy",
+      "real_cli_l2_l3_verified": false,
+      "reason": "SP-03 agy --sandbox timed out / unsupported; unattended Autonomous/Custom denied",
+      "unattended_autonomous_decision": {
+        "DenyUnattended": "unattended Autonomous profile denied: verified enforcement L0None < required L2OsSandbox"
+      },
+      "unattended_custom_decision": {
+        "DenyUnattended": "unattended Custom profile denied: verified enforcement L0None < required L2OsSandbox"
+      },
+      "verified_os_level": "L0None"
     }
-  ]
+  ],
+  "real_agent_l2_l3_overall": "Not Verified (Unattended Autonomous & Custom Denied)"
 }

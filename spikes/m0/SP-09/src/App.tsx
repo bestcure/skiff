@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { DockviewApi, DockviewReact, DockviewReadyEvent, IDockviewPanelProps } from "dockview";
 import { invoke } from "@tauri-apps/api/core";
 
-let sharedBgTick = 0;
+const panelTicks: Record<string, number> = {};
 
 function ConversationPanel(_props: IDockviewPanelProps) {
   return (
@@ -15,18 +15,20 @@ function ConversationPanel(_props: IDockviewPanelProps) {
   );
 }
 
-function BackgroundWorkerPanel(_props: IDockviewPanelProps) {
-  const [ticks, setTicks] = useState(sharedBgTick);
+function BackgroundWorkerPanel(props: IDockviewPanelProps) {
+  const panelId = props.api.id;
+  const [ticks, setTicks] = useState(panelTicks[panelId] ?? 0);
   useEffect(() => {
     const id = setInterval(() => {
-      sharedBgTick += 1;
-      setTicks(sharedBgTick);
-    }, 60);
+      panelTicks[panelId] = (panelTicks[panelId] ?? 0) + 1;
+      setTicks(panelTicks[panelId]);
+    }, 50);
     return () => clearInterval(id);
-  }, []);
+  }, [panelId]);
   return (
     <div style={{ padding: 12, background: "#202027", height: "100%", color: "#a5a8b5" }}>
-      Hidden/Background Execution Tick: <span data-testid="bg-tick">{ticks}</span>
+      Hidden/Background Execution Tick ({panelId}):{" "}
+      <span data-testid={`bg-tick-${panelId}`}>{ticks}</span>
     </div>
   );
 }
@@ -72,14 +74,58 @@ const components = {
   preview: PreviewHostPanel,
 };
 
+function summarizeLayout(j: any) {
+  const panels = Object.entries(j.panels ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, p]: [string, any]) => ({
+      id,
+      component: p.contentComponent,
+      title: p.title,
+    }));
+  const extractGroups = (node: any): any => {
+    if (!node) return null;
+    if (node.type === "leaf") {
+      return {
+        type: "leaf",
+        views: node.data?.views ?? [],
+        activeView: node.data?.activeView ?? null,
+      };
+    }
+    return {
+      type: node.type,
+      children: (node.data ?? []).map((c: any) => extractGroups(c)),
+    };
+  };
+  return {
+    panels,
+    tree: extractGroups(j.grid?.root),
+    activeGroup: j.activeGroup ?? null,
+  };
+}
+
 export default function App() {
   const apiRef = useRef<DockviewApi | null>(null);
   const anchorRectRef = useRef<DOMRect | null>(null);
+  const childAttachedRef = useRef(false);
+  const resizeObserverMoveCountRef = useRef(0);
   const [modalOpen, setModalOpen] = useState(false);
 
   const onReady = async (event: DockviewReadyEvent) => {
     const api = event.api;
     apiRef.current = api;
+
+    const handlePreviewRect = (r: DOMRect) => {
+      anchorRectRef.current = r;
+      if (childAttachedRef.current && r.width > 10 && r.height > 10) {
+        resizeObserverMoveCountRef.current += 1;
+        void invoke("move_child_preview", {
+          x: Math.round(r.left),
+          y: Math.round(r.top),
+          width: Math.max(120, Math.round(r.width)),
+          height: Math.max(120, Math.round(r.height)),
+        }).catch(() => {});
+      }
+    };
 
     api.addPanel({ id: "conv", component: "conversation", title: "Conversation" });
     api.addPanel({
@@ -99,11 +145,7 @@ export default function App() {
       component: "preview",
       title: "Browser Preview",
       position: { referencePanel: "conv", direction: "right" },
-      params: {
-        onAnchorRect: (r: DOMRect) => {
-          anchorRectRef.current = r;
-        },
-      },
+      params: { onAnchorRect: handlePreviewRect },
     });
     api.addPanel({
       id: "inspector",
@@ -112,24 +154,35 @@ export default function App() {
       position: { referencePanel: "preview", direction: "below" },
     });
 
-    // Wait briefly for layout + background worker ticks, then execute SP-09 IPC self-probe
     setTimeout(async () => {
       try {
         const panelCountBefore = api.panels.length;
         const savedJson = api.toJSON();
         const savedStr = JSON.stringify(savedJson);
+        const savedSummary = summarizeLayout(savedJson);
 
-        // Verify background execution persists across inactive tab state
-        const tickBefore = sharedBgTick;
+        // Activate "term" so "hidden-git" becomes genuinely inactive/tabbed in the same group
         api.getPanel("term")?.api.setActive();
-        await new Promise((r) => setTimeout(r, 180));
-        const tickAfter = sharedBgTick;
+        await new Promise((r) => setTimeout(r, 80));
+        const hiddenTickBefore = panelTicks["hidden-git"] ?? 0;
+        const hiddenIsActiveDuringMeasure = api.getPanel("hidden-git")?.api.isActive ?? true;
+        await new Promise((r) => setTimeout(r, 220));
+        const hiddenTickAfter = panelTicks["hidden-git"] ?? 0;
+        const hiddenGitTickProgressedWhileInactive =
+          !hiddenIsActiveDuringMeasure && hiddenTickAfter > hiddenTickBefore;
 
-        // Verify layout restore from JSON
+        // Verify structural layout restore from JSON (panel IDs, components, and grid group tree)
         api.clear();
         api.fromJSON(JSON.parse(savedStr));
+        const restoredJson = api.toJSON();
         const panelCountRestored = api.panels.length;
+        const restoredSummary = summarizeLayout(restoredJson);
         const roundtripEqual = panelCountBefore === panelCountRestored && panelCountRestored === 5;
+        const structuralLayoutRoundtripOk =
+          roundtripEqual && JSON.stringify(savedSummary) === JSON.stringify(restoredSummary);
+
+        // Re-bind anchor callback onto restored preview panel so ResizeObserver stays wired post-restore
+        api.getPanel("preview")?.api.updateParameters({ onAnchorRect: handlePreviewRect });
 
         await new Promise((r) => setTimeout(r, 120));
         const rect = document.getElementById("preview-anchor")?.getBoundingClientRect() ??
@@ -138,7 +191,8 @@ export default function App() {
         let attachOk = false;
         let moveOk = false;
         let hideShowOk = false;
-        let fallbackWinOk = false;
+        let fallbackWinVisibleOk = false;
+        let fallbackWinCloseOk = false;
         let childError: string | null = null;
 
         try {
@@ -149,14 +203,17 @@ export default function App() {
             height: Math.max(120, Math.round(rect.height)),
           });
           attachOk = true;
-          await new Promise((r) => setTimeout(r, 120));
-          await invoke("move_child_preview", {
-            x: Math.round(rect.left) + 8,
-            y: Math.round(rect.top) + 8,
-            width: Math.max(120, Math.round(rect.width) - 16),
-            height: Math.max(120, Math.round(rect.height) - 16),
+          childAttachedRef.current = true;
+          await new Promise((r) => setTimeout(r, 100));
+
+          // Trigger real panel container resize and confirm ResizeObserver fires move_child_preview
+          const previewPanel = api.getPanel("preview");
+          previewPanel?.api.setSize({
+            width: Math.max(200, Math.round(rect.width) - 48),
           });
-          moveOk = true;
+          await new Promise((r) => setTimeout(r, 180));
+          moveOk = resizeObserverMoveCountRef.current >= 1;
+
           setModalOpen(true);
           await invoke("set_child_preview_visible", { visible: false });
           await new Promise((r) => setTimeout(r, 80));
@@ -168,10 +225,15 @@ export default function App() {
         }
 
         try {
-          await invoke("open_fallback_preview_window");
-          fallbackWinOk = true;
+          const fb: { visibleOk: boolean; closeOk: boolean } = await invoke(
+            "open_fallback_preview_window"
+          );
+          fallbackWinVisibleOk = fb.visibleOk;
+          fallbackWinCloseOk = fb.closeOk;
         } catch (err) {
-          childError = (childError ? childError + "; " : "") + (err instanceof Error ? err.message : String(err));
+          childError =
+            (childError ? childError + "; " : "") +
+            (err instanceof Error ? err.message : String(err));
         }
 
         await invoke("report_sp09_probe", {
@@ -180,13 +242,18 @@ export default function App() {
             panelCountRestored,
             layoutJsonBytes: savedStr.length,
             roundtripEqual,
-            backgroundTickProgressedWhileInactive: tickAfter > tickBefore,
+            structuralLayoutRoundtripOk,
+            hiddenGitTickBefore: hiddenTickBefore,
+            hiddenGitTickAfter: hiddenTickAfter,
+            hiddenGitTickProgressedWhileInactive,
+            resizeObserverMoveCount: resizeObserverMoveCountRef.current,
             childWebviewAttachOk: attachOk,
             childWebviewMoveOk: moveOk,
             childWebviewHideShowOverlayWorkaroundOk: hideShowOk,
-            fallbackWindowOk: fallbackWinOk,
+            fallbackWindowVisibleOk: fallbackWinVisibleOk,
+            fallbackWindowCloseOk: fallbackWinCloseOk,
             airspaceConstraintNote:
-              "Native child HWND WebView2 draws above DOM layers; hide()/show() overlay suppression or separate fallback preview window is required when DOM modals overlap the preview pane.",
+              "Probe verifies Tauri IPC child WebView2 attach/move/hide/show and visible fallback window lifecycle; native HWND Z-order/focus/keyboard pixel routing still requires interactive desktop verification in M4.",
             error: childError,
           },
         });
@@ -200,11 +267,16 @@ export default function App() {
               panelCountRestored: 0,
               layoutJsonBytes: 0,
               roundtripEqual: false,
-              backgroundTickProgressedWhileInactive: false,
+              structuralLayoutRoundtripOk: false,
+              hiddenGitTickBefore: 0,
+              hiddenGitTickAfter: 0,
+              hiddenGitTickProgressedWhileInactive: false,
+              resizeObserverMoveCount: 0,
               childWebviewAttachOk: false,
               childWebviewMoveOk: false,
               childWebviewHideShowOverlayWorkaroundOk: false,
-              fallbackWindowOk: false,
+              fallbackWindowVisibleOk: false,
+              fallbackWindowCloseOk: false,
               airspaceConstraintNote: "Probe threw before completion",
               error: msg,
             },

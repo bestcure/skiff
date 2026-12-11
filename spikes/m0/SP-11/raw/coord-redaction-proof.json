@@ -30,11 +30,10 @@
     "x1": 814,
     "y1": 230
   },
-  "centerPixelRgbaAfterMask": [
-    17,
-    17,
-    21,
-    255
-  ],
-  "secretValueExcludedFromBundle": true
+  "totalMaskedPixels": 20350,
+  "nonMaskedPixels": 0,
+  "originalSha256": "f82c7f10f553d05ebe8115036f992833d06b16939f8459a7928721120f8d5c0d",
+  "redactedArtifactSha256": "8f707d9d45738270340b8ab2ebe31cabc1f173c3b3b2112f7f8ba3ad651da4dd",
+  "bundleSecretLeaked": false,
+  "bundleOriginalExcluded": true
 }
