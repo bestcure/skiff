@@ -1,13 +1,11 @@
-COMMAND: cargo test --manifest-path spikes/m0/SP-05/Cargo.toml
-EXIT_CODE: 0
 cargo :    Compiling sp05-sqlite-persistence v0.1.0 (<REPO_ROOT>\spikes\m0\SP-05)
-At line:7 char:9
-+ $tOut = cargo test --manifest-path '<REPO_ROOT>\spikes\m0\ ...
-+         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+At line:1 char:159
++ ...  $testOut = cargo test --manifest-path .\spikes\m0\SP-05\Cargo.toml 2 ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     + CategoryInfo          : NotSpecified: (   Compiling sp...pikes\m0\SP-05):String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.59s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.31s
      Running unittests src\lib.rs (spikes\m0\SP-05\target\debug\build\sp05-sqlite-persistence/e0bcb634645de7ae\out\sp05
 _sqlite_persistence-e0bcb634645de7ae.exe)
 
@@ -25,19 +23,21 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running tests\persistence_tests.rs (spikes\m0\SP-05\target\debug\build\sp05-sqlite-persistence/5de432bcc9bd4d18\ou
 t\persistence_tests-5de432bcc9bd4d18.exe)
 
-running 10 tests
-test duplicate_command_receipt_dedup ... ok
+running 12 tests
 test atomic_event_commit_then_dispatch_and_rollback_emits_zero ... ok
 test second_open_on_same_db_is_rejected_and_unlocked_after_close ... ok
+test duplicate_command_receipt_dedup ... ok
 test single_host_db_rejects_foreign_host_writes_and_snapshots ... ok
 test short_query_like_escaping_and_host_scoped_receipts ... ok
 test wal_foreign_keys_and_true_concurrent_writers_and_readers ... ok
 test backup_fails_when_pinned_blob_is_missing ... ok
+test deterministic_concurrent_backup_publish_failure_preserves_peers_and_existing_backups ... ok
 test concurrent_online_backup_real_blob_restore_full_prune_and_pagination ... ok
 test failed_backup_preserves_existing_backup_blobs_and_supports_concurrent_and_crash_retry ... ok
+test cross_process_backup_lock_blocks_path_aliases_and_recovers_after_crash ... ok
 test crash_abort_atomicity_and_wal_recovery ... ok
 
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.99s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.94s
 
    Doc-tests sp05_sqlite_persistence
 

@@ -38,7 +38,32 @@ export function classifyAgyStream(log) {
   const hasStep = parsed.objects.some(
     (o) => o.event === "step_update" && o.step_update && typeof o.step_update === "object"
   );
-  const terminal = [...parsed.objects].reverse().find((o) => o.event === "result");
+  const resultIndices = [];
+  for (let i = 0; i < parsed.objects.length; i++) {
+    if (parsed.objects[i].event === "result") {
+      resultIndices.push(i);
+    }
+  }
+  // CDX-006: reject streams with trailing events/active steps after `result`, multiple `result`s, or unclosed ACTIVE steps.
+  if (resultIndices.length !== 1 || resultIndices[0] !== parsed.objects.length - 1) {
+    return { kind: "incomplete", objects: parsed.objects, result: null };
+  }
+  const activeStepState = new Map();
+  for (const obj of parsed.objects) {
+    if (obj.event === "step_update" && obj.step_update && typeof obj.step_update === "object") {
+      const idx = obj.step_update.step_index;
+      const state = obj.step_update.state;
+      if (idx !== undefined && typeof state === "string") {
+        activeStepState.set(idx, state);
+      }
+    }
+  }
+  for (const state of activeStepState.values()) {
+    if (state !== "DONE") {
+      return { kind: "incomplete", objects: parsed.objects, result: null };
+    }
+  }
+  const terminal = parsed.objects[resultIndices[0]];
   if (!hasInit || !hasStep || !terminal || !terminal.result || typeof terminal.result !== "object") {
     return { kind: "incomplete", objects: parsed.objects, result: null };
   }
@@ -46,6 +71,50 @@ export function classifyAgyStream(log) {
     return { kind: "failed", objects: parsed.objects, result: terminal.result };
   }
   return { kind: "ok", objects: parsed.objects, result: terminal.result };
+}
+
+function verifyCodexMcpSuccess(turnRes) {
+  if (!turnRes) return false;
+  const items = turnRes.objects.filter((o) => o.type === "item.completed" && o.item).map((o) => o.item);
+  if (items.some((item) => item.type === "mcp_tool_call" && (item.status === "failed" || Boolean(item.error)))) {
+    return false;
+  }
+  const hasMcpCall = items.some(
+    (item) =>
+      item.type === "mcp_tool_call" &&
+      item.status === "completed" &&
+      !item.error &&
+      JSON.stringify(item.result ?? "").includes("SKIFF_MCP_ECHO:PING42")
+  );
+  const hasAgentEcho = items.some(
+    (item) => item.type === "agent_message" && String(item.text ?? "").includes("SKIFF_MCP_ECHO:PING42")
+  );
+  return hasMcpCall && hasAgentEcho;
+}
+
+function verifyCancelTermination(log, cli) {
+  if (!log || log.validHeader !== true || log.timedOut) return false;
+  const killedMatch = log.extra.match(/\bkilledAtMs=(\d+)\b/);
+  if (!killedMatch || Number(killedMatch[1]) <= 0) return false;
+  const hasSignal = typeof log.signal === "string" && log.signal !== "null" && log.signal !== "unknown";
+  if (log.exitCode === 0 && !hasSignal) return false;
+  if (/kill_failed=true|not found|Access is denied|cannot terminate/i.test(`${log.extra}\n${log.stderr}`)) {
+    return false;
+  }
+  // Reject logs that actually completed normally before termination could take effect
+  for (const line of String(log.stdout ?? "").split("\n")) {
+    const t = line.trim();
+    if (!t.startsWith("{")) continue;
+    try {
+      const obj = JSON.parse(t);
+      if (cli === "claude" && obj.type === "result") return false;
+      if (cli === "codex" && obj.type === "turn.completed") return false;
+      if (cli === "agy" && obj.event === "result") return false;
+    } catch {
+      // Truncated trailing JSON fragment is expected on forced termination
+    }
+  }
+  return true;
 }
 
 function getStrictClaudeResult(log) {
@@ -330,7 +399,7 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: c09.path,
         },
         cancel: {
-          status: c10.validHeader && !c10.timedOut && /killedAtMs=\d+/.test(c10.extra) ? "supported" : "error",
+          status: verifyCancelTermination(c10, "claude") ? "supported" : "error",
           note: "Forced process-tree termination (taskkill /F /T) during startup/turn; graceful model-level cancel unverified",
           evidence: c10.path,
         },
@@ -392,11 +461,7 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: x05.path,
         },
         mcp: {
-          status:
-            x07Res &&
-            x07Res.objects.some((o) => JSON.stringify(o).includes("SKIFF_MCP_ECHO:PING42"))
-              ? "supported"
-              : "error",
+          status: verifyCodexMcpSuccess(x07Res) ? "supported" : "error",
           note: "Discovered inline MCP server but failed in exec mode: MCP tool call requires approval, but approval policy is never",
           evidence: x07.path,
         },
@@ -419,7 +484,7 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: x09.path,
         },
         cancel: {
-          status: x10.validHeader && !x10.timedOut && /killedAtMs=\d+/.test(x10.extra) ? "supported" : "error",
+          status: verifyCancelTermination(x10, "codex") ? "supported" : "error",
           note: "Forced process-tree termination (taskkill /F /T) during startup/turn; graceful turn interruption unverified",
           evidence: x10.path,
         },
@@ -502,7 +567,7 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: a09.path,
         },
         cancel: {
-          status: a10.validHeader && !a10.timedOut && /killedAtMs=\d+/.test(a10.extra) ? "supported" : "error",
+          status: verifyCancelTermination(a10, "agy") ? "supported" : "error",
           note: "Forced process-tree termination (taskkill /F /T) during startup/turn; graceful turn cancellation unverified",
           evidence: a10.path,
         },

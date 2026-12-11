@@ -36,15 +36,30 @@ function walkFiles(dir, prefix = "") {
 
 function classifyEvidenceProvenance(relPath) {
   if (
-    relPath === "SP-01/raw/unit-tests.log" ||
-    relPath === "SP-03/raw/claude/05-file.log" ||
-    relPath === "SP-03/raw/codex/05-file.log" ||
-    relPath === "SP-03/raw/agy/05-file.log" ||
+    relPath === "SP-05/raw/test-output.log" ||
+    relPath === "SP-05/raw/crash-recovery.log" ||
+    relPath === "SP-05/raw/backup-manifest.json" ||
+    relPath === "SP-05/raw/fts5-korean-benchmark.json" ||
     relPath === "SP-03/raw/capability-matrix.json" ||
-    relPath === "SP-03/raw/classifier-tests.log" ||
-    relPath.startsWith("SP-05/raw/")
+    relPath === "SP-03/raw/classifier-tests.log"
   ) {
-    return "fresh_round4_run";
+    return "fresh_trackA_remediation";
+  }
+  if (relPath === "SP-03/raw/claude/05-file.log" || relPath === "SP-03/raw/codex/05-file.log" || relPath === "SP-03/raw/agy/05-file.log") {
+    return "round4_reprobe_allowlist_sanitized_trackA";
+  }
+  if (
+    relPath === "SP-03/raw/claude/03-stream.log" ||
+    relPath === "SP-03/raw/claude/09-live-input.log" ||
+    relPath.startsWith("SP-03/raw/codex/") ||
+    relPath === "SP-03/raw/agy/03-stream.log" ||
+    relPath === "SP-03/raw/agy/09-live-input.log" ||
+    relPath === "SP-03/raw/agy/10-cancel.log"
+  ) {
+    return "preserved_round0_to_round1_allowlist_sanitized_trackA";
+  }
+  if (relPath === "SP-01/raw/unit-tests.log") {
+    return "preserved_round4_run";
   }
   if (relPath.startsWith("SP-01/raw/")) {
     return "preserved_round3_373e37d";
@@ -83,10 +98,35 @@ function buildManifest() {
 
   return {
     schema_version: 1,
-    scope: "M0 Wave 0 & Wave 1 (SP-01, SP-02, SP-03, SP-05)",
-    base_commit_sha: "373e37d8afde23340110e8e3fb8bc65d4f096f3f",
+    scope: "M0 Wave 0 & Wave 1 Track A Remediation (SP-01, SP-02, SP-03, SP-05)",
+    base_commit_sha: "4a2e999231486baea66951f8f100bb0b2e5e7572",
     commit_separation_policy:
-      "Candidate Code Commit (Round 4 fixes + provenance-manifest.json) is committed BEFORE sequential Codex & Claude verification; Report Archive Commit subsequently records unmodified .orchestration/reports/wave1-<short>/ + STATUS.md.",
+      "Candidate Code Commit (Track A fixes + provenance-manifest.json) is committed BEFORE sequential Codex & Claude targeted verification; Report Archive Commit subsequently records unmodified .orchestration/reports/trackA-<short>/ + STATUS.md.",
+    historical_evidence_limitations: {
+      summary:
+        "Preserved Round 0/1 SP-03 raw logs below retain abbreviated or partial COMMAND headers as originally captured; they were allowlist-sanitized for CLD-021 without fabricating historical CLI arguments. run-probes.mjs (09-live-input) is fixed for any future re-run.",
+      abbreviated_or_partial_command_headers: [
+        "SP-03/raw/claude/03-stream.log",
+        "SP-03/raw/claude/04-resume.log",
+        "SP-03/raw/claude/06-image.log",
+        "SP-03/raw/claude/07-mcp.log",
+        "SP-03/raw/claude/08-approval.log",
+        "SP-03/raw/claude/09-live-input.log",
+        "SP-03/raw/claude/10-cancel.log",
+        "SP-03/raw/claude/11-sandbox.log",
+        "SP-03/raw/codex/04-resume.log",
+        "SP-03/raw/codex/06-image.log",
+        "SP-03/raw/codex/07-mcp.log",
+        "SP-03/raw/codex/08-approval.log",
+        "SP-03/raw/codex/10-cancel.log",
+        "SP-03/raw/codex/11-sandbox.log",
+        "SP-03/raw/agy/04-resume.log",
+        "SP-03/raw/agy/06-image.log",
+        "SP-03/raw/agy/08-approval.log",
+        "SP-03/raw/agy/10-cancel.log",
+        "SP-03/raw/agy/11-sandbox.log",
+      ],
+    },
     environment: {
       os: "Windows 11 Pro 10.0.26300.0 x86_64",
       node: process.version,

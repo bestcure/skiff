@@ -1,8 +1,8 @@
-# SP-03 — Agent CLI Capability Matrix Spike Report (Round 4 Rework)
+# SP-03 — Agent CLI Capability Matrix Spike Report (Track A Remediation)
 
 - **Spike ID**: SP-03
-- **Provenance & Code Commit Policy**: See [../provenance-manifest.json](../provenance-manifest.json) (Round 4 candidate code commit recorded separately from Round 4 orchestration archive commit). Preserved Round 0/1 raw logs are explicitly distinguished from Round 4 re-probed `05-file.log` evidence.
-- **Branch**: `spike/m0-wave1` (Rework Round 4 addressing `CDX-022`/`CLD-017`, `CDX-020`, `CDX-014`)
+- **Provenance & Code Commit Policy**: See [../provenance-manifest.json](../provenance-manifest.json) (Track A remediation over `4a2e999231486baea66951f8f100bb0b2e5e7572`). Shareable logs in `raw/` were sanitized via `sanitizeShareableLogContent()` (`CLD-021`); local unredacted backups are retained outside Git under `tmp/local-raw-backup/`.
+- **Branch**: `spike/m0-wave1` (Track A remediation addressing `CDX-006`, `CDX-014`, `CLD-021`)
 - **Environment (Probed Host)**: Windows 11 (`10.0.26300.0`, `x86_64`), Node `v24.13.0`
   - **Claude Code**: `2.1.341 (Claude Code)` (parsed from [`raw/claude/03-stream.log`](raw/claude/03-stream.log); `05-file.log` re-probed `2026-12-11T03:07:14Z`)
   - **Codex CLI**: `codex-cli 0.175.0` (parsed from [`raw/codex/02-headless.log`](raw/codex/02-headless.log); `05-file.log` re-probed `2026-12-11T03:07:14Z`)
@@ -37,11 +37,17 @@ Empirically probe 13 capabilities (`auth`, `headless`, `stream`, `pty`, `resume`
 | `sandbox` | `supported` (`--restricted` removed Bash/WebFetch and blocked `Write`; tool-level, not OS isolation) | `supported` (`-s read-only` triggered OS `UnauthorizedAccessException`) | **`error`** (`--sandbox --mode auto` hit `print_timeout` `exit=3` at 20s; denial unconfirmed) |
 | `usage` | `supported` (`usage` object in `result`) | `supported` (`turn.completed.usage`) | `supported` (`agy usage --json` + per-turn `usage`) |
 
-## 4. Key Constraints & Reproducibility Guarantees
-1. **Strict Nested AGY Stream Classifier (`CDX-022` / `CLD-017`)**: `classifyAgyStream()` explicitly validates the AGY NDJSON schema (`init`, `step_update`, terminal `result`) and classifies runs cleanly as `ok`, `failed`, `incomplete`, or `unknown_event` — never matching raw `"SUCCESS"` substrings in intermediate deltas.
-2. **Fresh Undisclosed-Token `05-file` Re-Probe (`CDX-020`)**: Round 4 executed [`run-file-reprobe.mjs`](run-file-reprobe.mjs) across Claude, Codex, and AGY with a random nonce stored exclusively in `hello.txt` (`expected_token_sha256=1a6e05dbad5e8691d2b990a1165d29e7c229d9df6bc983b0e2ea4d86667981ea`). All 3 logs verify exact sanitized `COMMAND:` headers (zero `...`), positive parsed file-read tool telemetry, and exact SHA-256 output parity.
-3. **Preserved vs Fresh Evidence Scope (`CDX-014`)**: `run-probes.mjs`, `run-reprobes.mjs`, and `run-file-reprobe.mjs` emit full sanitized argument vectors (`formatCmd()`); live-input probes use deterministic stdin JSON payloads (`LIVE_TOKEN_111` / `LIVE_TOKEN_222`). Older non-`05-file` Round 0/1 raw logs (16 headers) retain historical `...` displays because those earlier runs were preserved rather than unnecessarily re-executed, and are catalogued with per-file hashes in [`../provenance-manifest.json`](../provenance-manifest.json).
-4. **Interactive PTY & Unexercised Flows**: Piped checks leave `pty` (`all 3`), `codex.live_input`, `codex.approval`, `agy.mcp`, `agy.approval`, and `agy.live_input` as `unknown`, plus `codex.mcp` and `agy.sandbox` as `error` until verified in SP-04/SP-08/M2.
+## 4. Key Constraints, Reproducibility & Historical Evidence Limitations
+1. **Strict Classifier Checks (`CDX-006`, `CDX-022` / `CLD-017`)**:
+   - `classifyAgyStream()` validates the AGY NDJSON envelope (`init`, `step_update`, terminal `result`), rejects trailing events or unfinished `ACTIVE` steps after/before `result`, and requires strictly one terminal `result` at stream end.
+   - `verifyCodexMcpSuccess()` requires a completed non-error `mcp_tool_call` item + matching `agent_message` text (never matching error payloads).
+   - `verifyCancelTermination()` requires non-timed-out kill with `killedAtMs > 0`, non-zero exit code or signal termination, absence of kill-failure errors, and absence of normal turn completion (`result` / `turn.completed`).
+2. **Allowlist Sanitization for Shareable Logs (`CLD-021`)**: `sanitizeShareableLogContent()` (`sp03-allowlist-v1` + non-fixture Codex MCP server-name redaction) strips personal `mcp_servers`, `skills`, `slash_commands`, `plugins`, `agents`, `memory_paths`, `powershell_path`, `messaging_socket_path`, and non-fixture Codex startup warnings from `raw/` shareable logs while retaining exact local copies outside Git in gitignored `tmp/local-raw-backup/`.
+3. **Fresh Undisclosed-Token `05-file` Re-Probe (`CDX-020`)**: Round 4 executed [`run-file-reprobe.mjs`](run-file-reprobe.mjs) across Claude, Codex, and AGY with a random nonce stored exclusively in `hello.txt` (`expected_token_sha256=1a6e05dbad5e8691d2b990a1165d29e7c229d9df6bc983b0e2ea4d86667981ea`). All 3 logs verify exact sanitized `COMMAND:` headers (zero `...`), positive parsed file-read tool telemetry, and exact SHA-256 output parity.
+4. **Historical Evidence Limitation (`CDX-014`)**:
+   - `run-probes.mjs` (updated for `09-live-input` full `formatCmd("claude", liArgs)` + `stdin_payload_sha256`), `run-reprobes.mjs`, and `run-file-reprobe.mjs` emit complete sanitized argument vectors on fresh runs.
+   - **Preserved Round 0/1 Logs**: Earlier raw captures preserved under `raw/` retain historical `COMMAND:` headers without retroactively rewriting or fabricating those runs: `claude/{03-stream,04-resume,06-image,07-mcp,08-approval,09-live-input,10-cancel,11-sandbox}.log`, `codex/{04-resume,06-image,07-mcp,08-approval,10-cancel,11-sandbox}.log`, and `agy/{04-resume,06-image,08-approval,10-cancel,11-sandbox}.log` contain abbreviated `...` prompts/flags or omitted runtime flags (e.g., `claude/09-live-input.log` omitted `--verbose --no-session-persistence --tools ""` in the Round 0 log). All such files are explicitly tagged in [`../provenance-manifest.json`](../provenance-manifest.json).
+5. **Interactive PTY & Unexercised Flows**: Piped checks leave `pty` (`all 3`), `codex.live_input`, `codex.approval`, `agy.mcp`, `agy.approval`, and `agy.live_input` as `unknown`, plus `codex.mcp` and `agy.sandbox` as `error` until verified in SP-04/SP-08/M2.
 
 ## 5. Raw Evidence
 - Classifier Regression Test Log (LF/CRLF parity, nested AGY stream states, undisclosed `05-file`, negative security, truncation boundary): [`raw/classifier-tests.log`](raw/classifier-tests.log)

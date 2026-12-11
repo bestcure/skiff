@@ -1,9 +1,10 @@
 use sp05_sqlite_persistence::{
-    sha256_bytes, sha256_file, verify_backup_readonly, AppendMessageInput, PersistenceStore,
-    ResyncResult,
+    sha256_bytes, sha256_file, verify_backup_readonly, AppendMessageInput, BackupStoreLock,
+    BackupTestHooks, PersistenceStore, ResyncResult,
 };
 use std::process::Command;
-use tokio::sync::broadcast;
+use std::sync::Arc;
+use tokio::sync::{broadcast, Notify};
 
 #[tokio::test]
 async fn wal_foreign_keys_and_true_concurrent_writers_and_readers() {
@@ -824,10 +825,11 @@ async fn failed_backup_preserves_existing_backup_blobs_and_supports_concurrent_a
     assert_eq!(verify_backup_readonly(&b_c1, Some(&blobs_dst), &m_c1).await.unwrap(), 2);
     assert_eq!(verify_backup_readonly(&b_c2, Some(&blobs_dst), &m_c2).await.unwrap(), 2);
 
-    // 4. Process abort during backup staging -> pre-existing backups untouched, and retry succeeds
+    // 4. Process abort during backup staging (CDX-024): must prove checkpoint reached before abort
     store.close().await;
     let bin = env!("CARGO_BIN_EXE_sp05-sqlite-persistence");
     let abort_target = dir.path().join("backup_aborted.db");
+    let abort_checkpoint = dir.path().join("backup_abort.checkpoint");
     let out_abort = Command::new(bin)
         .args([
             "--crash-probe",
@@ -836,17 +838,56 @@ async fn failed_backup_preserves_existing_backup_blobs_and_supports_concurrent_a
             &abort_target.display().to_string(),
             &blobs_src.display().to_string(),
             &blobs_dst.display().to_string(),
+            &abort_checkpoint.display().to_string(),
         ])
         .output()
         .unwrap();
     assert!(!out_abort.status.success(), "child backup abort probe must abort");
+    assert_ne!(
+        out_abort.status.code(),
+        Some(42),
+        "crash probe returned prematurely instead of aborting at checkpoint: {}",
+        String::from_utf8_lossy(&out_abort.stderr)
+    );
     assert!(
         !String::from_utf8_lossy(&out_abort.stderr).contains("panicked"),
         "backup crash probe panicked unexpectedly: {}",
         String::from_utf8_lossy(&out_abort.stderr)
     );
+    assert!(
+        abort_checkpoint.exists(),
+        "CDX-024: checkpoint marker must exist proving abort occurred at intended post-staging point"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&abort_checkpoint).unwrap(),
+        "REACHED_BACKUP_STAGING_ABORT_CHECKPOINT\n"
+    );
     assert!(!abort_target.exists(), "aborted backup must never publish target DB");
     assert_eq!(verify_backup_readonly(&backup1_path, Some(&blobs_dst), &manifest1).await.unwrap(), 1);
+
+    // Negative CDX-024 check: prior error (existing destination) must exit 42 without reaching checkpoint
+    let neg_checkpoint = dir.path().join("neg_abort.checkpoint");
+    let out_neg = Command::new(bin)
+        .args([
+            "--crash-probe",
+            &db_path.display().to_string(),
+            "backup_staging_abort",
+            &backup1_path.display().to_string(),
+            &blobs_src.display().to_string(),
+            &blobs_dst.display().to_string(),
+            &neg_checkpoint.display().to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out_neg.status.code(),
+        Some(42),
+        "prior error must exit 42 rather than masquerading as crash-probe abort"
+    );
+    assert!(
+        !neg_checkpoint.exists(),
+        "checkpoint marker must NOT exist when backup_staging_abort failed before checkpoint"
+    );
 
     let store_reopened = PersistenceStore::open(&db_path, 4).await.unwrap();
     let retry_target = dir.path().join("backup_retry.db");
@@ -856,4 +897,244 @@ async fn failed_backup_preserves_existing_backup_blobs_and_supports_concurrent_a
         .expect("retry after aborted backup must succeed");
     assert_eq!(m_retry.verified_blob_count, 2);
     assert_eq!(verify_backup_readonly(&retry_target, Some(&blobs_dst), &m_retry).await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn deterministic_concurrent_backup_publish_failure_preserves_peers_and_existing_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("conc_fail.db");
+    let blobs_src = dir.path().join("blobs_src");
+    let blobs_dst = dir.path().join("blobs_dst");
+    std::fs::create_dir_all(&blobs_src).unwrap();
+    std::fs::create_dir_all(&blobs_dst).unwrap();
+
+    let blob_a = b"backup-0-blob-A";
+    let sha_a = sha256_bytes(blob_a);
+    std::fs::write(blobs_src.join(&sha_a), blob_a).unwrap();
+
+    let blob_b = b"concurrent-shared-blob-B";
+    let sha_b = sha256_bytes(blob_b);
+    std::fs::write(blobs_src.join(&sha_b), blob_b).unwrap();
+
+    let store = PersistenceStore::open(&db_path, 4).await.unwrap();
+    store
+        .append_message_atomic(
+            "host-test",
+            &AppendMessageInput {
+                command_id: "cmd-0".to_string(),
+                correlation_id: "c".to_string(),
+                causation_id: "c".to_string(),
+                conversation_id: "conv-1".to_string(),
+                role: "user".to_string(),
+                content_text: "with blob A".to_string(),
+                artifact_sha256: Some(sha_a.clone()),
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+    // Backup 0 establishes existing valid backup referencing blob A
+    let backup0_path = dir.path().join("backup0.db");
+    let m0 = store
+        .online_backup_with_blobs("host-test", &backup0_path, Some(&blobs_src), Some(&blobs_dst))
+        .await
+        .unwrap();
+    assert_eq!(verify_backup_readonly(&backup0_path, Some(&blobs_dst), &m0).await.unwrap(), 1);
+
+    // Append message 2 referencing new blob B
+    store
+        .append_message_atomic(
+            "host-test",
+            &AppendMessageInput {
+                command_id: "cmd-1".to_string(),
+                correlation_id: "c".to_string(),
+                causation_id: "c".to_string(),
+                conversation_id: "conv-1".to_string(),
+                role: "agent".to_string(),
+                content_text: "with blob B".to_string(),
+                artifact_sha256: Some(sha_b.clone()),
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let backup1_fail_path = dir.path().join("backup1_fail.db");
+    let backup2_ok_path = dir.path().join("backup2_ok.db");
+
+    let notify_published = Arc::new(Notify::new());
+    let pause_fail = Arc::new(Notify::new());
+
+    // Backup 1 acquires store lock, publishes Blob B, signals test harness, pauses before failing DB publish
+    let store1 = store.clone();
+    let p1 = backup1_fail_path.clone();
+    let src1 = blobs_src.clone();
+    let dst1 = blobs_dst.clone();
+    let n_pub = notify_published.clone();
+    let p_fail = pause_fail.clone();
+    let h1 = tokio::spawn(async move {
+        store1
+            .online_backup_with_hooks_for_test(
+                "host-test",
+                &p1,
+                Some(&src1),
+                Some(&dst1),
+                BackupTestHooks {
+                    abort_before_publish_checkpoint: None,
+                    fail_db_publish: true,
+                    notify_after_blobs_published: Some(n_pub),
+                    pause_before_db_publish: Some(p_fail),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())
+    });
+
+    // Wait until Backup 1 holds BackupStoreLock and has published Blob B
+    notify_published.notified().await;
+    assert!(blobs_dst.join(&sha_b).exists(), "Backup 1 published blob B inside lock");
+
+    // Start Backup 2 concurrently while Backup 1 still holds lock & pauses before failure cleanup
+    let store2 = store.clone();
+    let p2 = backup2_ok_path.clone();
+    let src2 = blobs_src.clone();
+    let dst2 = blobs_dst.clone();
+    let mut h2 = tokio::spawn(async move {
+        store2
+            .online_backup_with_blobs("host-test", &p2, Some(&src2), Some(&dst2))
+            .await
+            .map_err(|e| e.to_string())
+    });
+
+    // Backup 2 MUST block on BackupStoreLock and must NOT finish or adopt Backup 1's uncommitted blob B
+    tokio::select! {
+        _ = &mut h2 => panic!("Backup 2 bypassed BackupStoreLock while Backup 1 was still in publish/cleanup!"),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(150)) => {}
+    }
+
+    // Release Backup 1 to fail & clean up Blob B under the exclusive lock, then drop lock
+    pause_fail.notify_one();
+    let res1 = h1.await.unwrap();
+    assert!(res1.is_err(), "Backup 1 must return injected DB publish error");
+    assert!(!backup1_fail_path.exists());
+
+    // Backup 2 now acquires lock cleanly, keeps Blob A, publishes Blob B cleanly, and completes!
+    let m2 = h2.await.unwrap().expect("Backup 2 must succeed after Backup 1 cleanup + lock release");
+    assert_eq!(m2.verified_blob_count, 2);
+    assert_eq!(verify_backup_readonly(&backup0_path, Some(&blobs_dst), &m0).await.unwrap(), 1);
+    assert_eq!(verify_backup_readonly(&backup2_ok_path, Some(&blobs_dst), &m2).await.unwrap(), 2);
+    assert_eq!(sha256_file(&blobs_dst.join(&sha_a)).unwrap(), sha_a);
+    assert_eq!(sha256_file(&blobs_dst.join(&sha_b)).unwrap(), sha_b);
+}
+
+#[tokio::test]
+async fn cross_process_backup_lock_blocks_path_aliases_and_recovers_after_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let blobs_dst = dir.path().join("blobs_dst");
+    let sub_dir = blobs_dst.join("sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+
+    let dotdot_alias = sub_dir.join("..");
+    let junction_alias = dir.path().join("blobs_junction");
+    #[cfg(windows)]
+    {
+        let mk = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction_alias.display().to_string(),
+                &blobs_dst.display().to_string(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            mk.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&mk.stderr)
+        );
+    }
+
+    let lock_target_for_child = if cfg!(windows) {
+        junction_alias.clone()
+    } else {
+        dotdot_alias.clone()
+    };
+    let ready_file = dir.path().join("lock_ready.txt");
+    let bin = env!("CARGO_BIN_EXE_sp05-sqlite-persistence");
+    let mut child = Command::new(bin)
+        .args([
+            "--backup-lock-probe",
+            &lock_target_for_child.display().to_string(),
+            &ready_file.display().to_string(),
+            "hold_then_abort",
+        ])
+        .spawn()
+        .unwrap();
+
+    let start = std::time::Instant::now();
+    while !ready_file.exists() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "timed out waiting for child lock probe"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    // While child holds lock via junction/alias, another process acquiring via canonical or `..` alias is blocked!
+    #[cfg(windows)]
+    {
+        assert!(
+            BackupStoreLock::try_acquire(&blobs_dst).is_err(),
+            "direct path must be blocked while child holds junction alias lock"
+        );
+        assert!(
+            BackupStoreLock::try_acquire(&dotdot_alias).is_err(),
+            "dot-dot alias must also be blocked across process"
+        );
+    }
+
+    let status = child.wait().unwrap();
+    assert!(!status.success(), "lock holder probe must have aborted");
+
+    // Immediately after hard crash, OS releases lock with zero stale deadlock
+    let recovered_lock = BackupStoreLock::try_acquire(&blobs_dst)
+        .expect("lock must be immediately acquirable after child crash");
+    drop(recovered_lock);
+
+    // Confirm a full backup works after lock recovery
+    let db_path = dir.path().join("post_lock_crash.db");
+    let backup_path = dir.path().join("post_lock_crash_bkp.db");
+    let blobs_src = dir.path().join("blobs_src");
+    std::fs::create_dir_all(&blobs_src).unwrap();
+    let payload = b"post-crash-lock-blob";
+    let sha = sha256_bytes(payload);
+    std::fs::write(blobs_src.join(&sha), payload).unwrap();
+
+    let store = PersistenceStore::open(&db_path, 2).await.unwrap();
+    store
+        .append_message_atomic(
+            "host-test",
+            &AppendMessageInput {
+                command_id: "cmd-post-crash".to_string(),
+                correlation_id: "c".to_string(),
+                causation_id: "c".to_string(),
+                conversation_id: "conv-1".to_string(),
+                role: "user".to_string(),
+                content_text: "after lock crash".to_string(),
+                artifact_sha256: Some(sha),
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let m = store
+        .online_backup_with_blobs("host-test", &backup_path, Some(&blobs_src), Some(&blobs_dst))
+        .await
+        .unwrap();
+    assert_eq!(verify_backup_readonly(&backup_path, Some(&blobs_dst), &m).await.unwrap(), 1);
 }

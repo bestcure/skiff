@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import crypto from "node:crypto";
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,6 +10,8 @@ import {
   redact,
   resolveAgyExe,
   resolveCodexJs,
+  sanitizeShareableLogContent,
+  sha256Text,
   SP03_DIR,
 } from "./lib-probes.mjs";
 import { classifyMatrix } from "./classify-matrix.mjs";
@@ -103,7 +106,7 @@ function formatCmd(cmd, args = []) {
 }
 
 function saveRaw(cli, name, cmdDisplay, res, extra = "") {
-  const content = [
+  const localContent = [
     `COMMAND: ${cmdDisplay}`,
     `EXIT_CODE: ${res.exitCode} | SIGNAL: ${res.signal} | TIMED_OUT: ${res.timedOut} | ELAPSED_MS: ${res.elapsedMs}`,
     extra ? `EXTRA: ${extra}` : null,
@@ -114,7 +117,10 @@ function saveRaw(cli, name, cmdDisplay, res, extra = "") {
   ]
     .filter((x) => x !== null)
     .join("\n");
-  fs.writeFileSync(path.join(RAW_DIR, cli, `${name}.log`), content, "utf8");
+  const localDir = path.join(SP03_DIR, "tmp", "local-raw-backup", cli);
+  fs.mkdirSync(localDir, { recursive: true });
+  fs.writeFileSync(path.join(localDir, `${name}.log`), localContent, "utf8");
+  fs.writeFileSync(path.join(RAW_DIR, cli, `${name}.log`), sanitizeShareableLogContent(localContent), "utf8");
 }
 
 async function probeClaude() {
@@ -211,9 +217,19 @@ async function probeClaude() {
 
   // live_input (stream-json bidirectional stdin)
   let turn1Seen = false;
+  const liArgs = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", ""];
+  const turn1Line = JSON.stringify({
+    type: "user",
+    message: { role: "user", content: "Remember LIVE_TOKEN_111. Reply ONE." },
+  });
+  const turn2Line = JSON.stringify({
+    type: "user",
+    message: { role: "user", content: "What exact LIVE_TOKEN did I just give you? Reply with only the token." },
+  });
+  const liPayloadSha = sha256Text(`${turn1Line}\n${turn2Line}\n`);
   const li = await new Promise((resolve) => {
     const t0 = Date.now();
-    const child = spawn("claude", ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", ""], {
+    const child = spawn("claude", liArgs, {
       cwd: FIXTURE_DIR, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -224,18 +240,12 @@ async function probeClaude() {
       stdout = appendBounded(stdout, s);
       if (!turn1Seen && stdout.includes('"type":"result"')) {
         turn1Seen = true;
-        child.stdin.write(JSON.stringify({
-          type: "user",
-          message: { role: "user", content: "What exact LIVE_TOKEN did I just give you? Reply with only the token." },
-        }) + "\n");
+        child.stdin.write(turn2Line + "\n");
         child.stdin.end();
       }
     });
     child.stderr.on("data", (d) => { stderr = appendBounded(stderr, d.toString("utf8")); });
-    child.stdin.write(JSON.stringify({
-      type: "user",
-      message: { role: "user", content: "Remember LIVE_TOKEN_111. Reply ONE." },
-    }) + "\n");
+    child.stdin.write(turn1Line + "\n");
     const timer = setTimeout(() => {
       timedOut = true;
       try { execFileSync("taskkill", ["/F", "/T", "/PID", String(child.pid)], { stdio: "ignore" }); } catch {}
@@ -245,7 +255,7 @@ async function probeClaude() {
       resolve({ exitCode: code, signal, timedOut, elapsedMs: Date.now() - t0, stdout, stderr });
     });
   });
-  saveRaw("claude", "09-live-input", "claude -p --input-format stream-json --output-format stream-json", li);
+  saveRaw("claude", "09-live-input", formatCmd("claude", liArgs), li, `stdin_payload_sha256=${liPayloadSha}`);
   caps.live_input = {
     status: li.exitCode === 0 && li.stdout.includes("LIVE_TOKEN_111") ? "supported" : "error",
     note: `2-turn stream-json stdin recalled=${li.stdout.includes("LIVE_TOKEN_111")}`,

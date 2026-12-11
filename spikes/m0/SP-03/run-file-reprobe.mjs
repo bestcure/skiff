@@ -10,7 +10,9 @@ import {
   redact,
   resolveAgyExe,
   resolveCodexJs,
+  sanitizeShareableLogContent,
   sha256Text,
+  SP03_DIR,
 } from "./lib-probes.mjs";
 
 const AGY_EXE = resolveAgyExe();
@@ -81,7 +83,7 @@ function runProc(cmd, args, opts = {}) {
 }
 
 function saveRaw(cli, name, cmdDisplay, res, extra = "") {
-  const content = [
+  const localContent = [
     `COMMAND: ${cmdDisplay}`,
     `EXIT_CODE: ${res.exitCode} | SIGNAL: ${res.signal} | TIMED_OUT: ${res.timedOut} | ELAPSED_MS: ${res.elapsedMs}`,
     extra ? `EXTRA: ${extra}` : null,
@@ -95,7 +97,10 @@ function saveRaw(cli, name, cmdDisplay, res, extra = "") {
     .filter((x) => x !== null)
     .join("\n")
     .replace(/\r\n/g, "\n");
-  fs.writeFileSync(path.join(RAW_DIR, cli, `${name}.log`), content, "utf8");
+  const localDir = path.join(SP03_DIR, "tmp", "local-raw-backup", cli);
+  fs.mkdirSync(localDir, { recursive: true });
+  fs.writeFileSync(path.join(localDir, `${name}.log`), localContent, "utf8");
+  fs.writeFileSync(path.join(RAW_DIR, cli, `${name}.log`), sanitizeShareableLogContent(localContent), "utf8");
 }
 
 async function main() {

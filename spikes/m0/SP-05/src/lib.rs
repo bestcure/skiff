@@ -13,6 +13,130 @@ use uuid::Uuid;
 static IN_PROCESS_DB_LOCKS: std::sync::OnceLock<StdMutex<std::collections::HashSet<PathBuf>>> =
     std::sync::OnceLock::new();
 
+#[cfg(not(windows))]
+static IN_PROCESS_BACKUP_LOCKS: std::sync::OnceLock<StdMutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::OnceLock::new();
+
+/// Backup-store-level exclusive OS lock keyed by the canonicalized backup store directory
+/// (resolving `..`, relative segments, mixed case, and NTFS junctions/symlinks to prevent
+/// path-alias bypasses). Automatically released by the OS on Drop or process abort/kill.
+pub struct BackupStoreLock {
+    lock_file: Option<std::fs::File>,
+    canonical_lock_path: PathBuf,
+    #[cfg(not(windows))]
+    held: bool,
+}
+
+impl BackupStoreLock {
+    fn canonical_lock_path(lock_dir: &Path) -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(lock_dir)?;
+        let canon = std::fs::canonicalize(lock_dir)?;
+        Ok(canon.join(".backup-store.lock"))
+    }
+
+    pub fn canonical_path(&self) -> &Path {
+        &self.canonical_lock_path
+    }
+
+    pub fn try_acquire(lock_dir: &Path) -> std::io::Result<Self> {
+        let lock_path = Self::canonical_lock_path(lock_dir)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&lock_path)?;
+            Ok(Self {
+                lock_file: Some(file),
+                canonical_lock_path: lock_path,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            // POSIX flock stub for non-Windows test builds; enforce cross-process flock in M1.
+            let set = IN_PROCESS_BACKUP_LOCKS.get_or_init(|| StdMutex::new(Default::default()));
+            let mut guard = set.lock().unwrap();
+            if guard.contains(&lock_path) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    format!(
+                        "backup store '{}' already locked in-process (POSIX flock stub)",
+                        lock_path.display()
+                    ),
+                ));
+            }
+            guard.insert(lock_path.clone());
+            Ok(Self {
+                lock_file: None,
+                canonical_lock_path: lock_path,
+                held: true,
+            })
+        }
+    }
+
+    pub async fn acquire_with_timeout(
+        lock_dir: &Path,
+        timeout: Duration,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let start = std::time::Instant::now();
+        loop {
+            match Self::try_acquire(lock_dir) {
+                Ok(lock) => return Ok(lock),
+                Err(e)
+                    if matches!(e.raw_os_error(), Some(32) | Some(33))
+                        || matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::PermissionDenied
+                        ) =>
+                {
+                    if start.elapsed() >= timeout {
+                        return Err(format!(
+                            "timed out after {:?} waiting for backup store lock '{}': {}",
+                            timeout,
+                            lock_dir.display(),
+                            e
+                        )
+                        .into());
+                    }
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    pub fn release(&mut self) {
+        self.lock_file.take();
+        #[cfg(not(windows))]
+        if self.held {
+            self.held = false;
+            if let Some(set) = IN_PROCESS_BACKUP_LOCKS.get() {
+                if let Ok(mut guard) = set.lock() {
+                    guard.remove(&self.canonical_lock_path);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for BackupStoreLock {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+#[doc(hidden)]
+#[derive(Default)]
+pub struct BackupTestHooks {
+    pub abort_before_publish_checkpoint: Option<PathBuf>,
+    pub fail_db_publish: bool,
+    pub notify_after_blobs_published: Option<Arc<tokio::sync::Notify>>,
+    pub pause_before_db_publish: Option<Arc<tokio::sync::Notify>>,
+}
+
 struct DbWriteLock {
     lock_file: Option<std::fs::File>,
     #[cfg(not(windows))]
@@ -924,27 +1048,51 @@ impl PersistenceStore {
             backup_db_path,
             blobs_src_dir,
             blobs_dst_dir,
-            false,
+            BackupTestHooks::default(),
         )
         .await
     }
 
-    /// Crash-injection test helper for backup staging recovery verification:
+    /// Crash-injection test helper for backup staging recovery verification (`CDX-024`):
     /// runs independent per-attempt staging (`VACUUM INTO` + staged blobs) without
-    /// touching pre-existing destination blobs or publishing target DB, then aborts.
+    /// touching pre-existing destination blobs or publishing target DB, writes a durable
+    /// checkpoint marker immediately before calling `std::process::abort()`.
     pub async fn crash_probe_backup_staging_abort(
         &self,
         host_id: &str,
         backup_db_path: &Path,
         blobs_src_dir: Option<&Path>,
         blobs_dst_dir: Option<&Path>,
+        checkpoint_path: &Path,
     ) -> Result<BackupManifest, Box<dyn std::error::Error>> {
         self.online_backup_with_blobs_internal(
             host_id,
             backup_db_path,
             blobs_src_dir,
             blobs_dst_dir,
-            true,
+            BackupTestHooks {
+                abort_before_publish_checkpoint: Some(checkpoint_path.to_path_buf()),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    #[doc(hidden)]
+    pub async fn online_backup_with_hooks_for_test(
+        &self,
+        host_id: &str,
+        backup_db_path: &Path,
+        blobs_src_dir: Option<&Path>,
+        blobs_dst_dir: Option<&Path>,
+        hooks: BackupTestHooks,
+    ) -> Result<BackupManifest, Box<dyn std::error::Error>> {
+        self.online_backup_with_blobs_internal(
+            host_id,
+            backup_db_path,
+            blobs_src_dir,
+            blobs_dst_dir,
+            hooks,
         )
         .await
     }
@@ -955,18 +1103,25 @@ impl PersistenceStore {
         backup_db_path: &Path,
         blobs_src_dir: Option<&Path>,
         blobs_dst_dir: Option<&Path>,
-        abort_before_publish: bool,
+        hooks: BackupTestHooks,
     ) -> Result<BackupManifest, Box<dyn std::error::Error>> {
-        struct AttemptStagingGuard {
-            armed: bool,
+        struct StagingDirGuard {
             staging_dir: PathBuf,
+        }
+        impl Drop for StagingDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.staging_dir);
+            }
+        }
+
+        struct PublishCleanupGuard {
+            armed: bool,
             newly_published_blobs: Vec<PathBuf>,
         }
-        impl AttemptStagingGuard {
-            fn new(staging_dir: PathBuf) -> Self {
+        impl PublishCleanupGuard {
+            fn new() -> Self {
                 Self {
                     armed: true,
-                    staging_dir,
                     newly_published_blobs: Vec::new(),
                 }
             }
@@ -977,14 +1132,13 @@ impl PersistenceStore {
                 self.armed = false;
             }
         }
-        impl Drop for AttemptStagingGuard {
+        impl Drop for PublishCleanupGuard {
             fn drop(&mut self) {
                 if self.armed {
                     for p in &self.newly_published_blobs {
                         let _ = std::fs::remove_file(p);
                     }
                 }
-                let _ = std::fs::remove_dir_all(&self.staging_dir);
             }
         }
 
@@ -1009,7 +1163,9 @@ impl PersistenceStore {
             Uuid::now_v7()
         ));
         std::fs::create_dir_all(&staging_dir)?;
-        let mut guard = AttemptStagingGuard::new(staging_dir.clone());
+        let _staging_guard = StagingDirGuard {
+            staging_dir: staging_dir.clone(),
+        };
 
         let staging_db = staging_dir.join("backup.db");
         let escaped = staging_db.display().to_string().replace('\'', "''");
@@ -1058,7 +1214,7 @@ impl PersistenceStore {
         let mut reused_count = 0usize;
 
         if let (Some(src_dir), Some(dst_dir)) = (blobs_src_dir, blobs_dst_dir) {
-            if dst_dir.exists() {
+            if dst_dir.exists() && dst_dir.is_dir() {
                 for entry in std::fs::read_dir(dst_dir)? {
                     let entry = entry?;
                     let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
@@ -1091,31 +1247,19 @@ impl PersistenceStore {
                     return Err(format!("backup aborted: blob hash mismatch for {}", sha).into());
                 }
 
-                let dst_blob = dst_dir.join(sha);
-                if dst_blob.exists() {
-                    // Existing blob belongs to prior/concurrent backup: verify integrity without overwriting or registering for deletion.
-                    let existing_sha = sha256_file(&dst_blob)?;
-                    if &existing_sha != sha {
-                        return Err(format!(
-                            "backup aborted: pre-existing destination blob '{}' failed integrity check",
-                            sha
-                        )
-                        .into());
-                    }
-                    reused_count += 1;
-                } else {
-                    let staged_blob = staging_blobs_dir.join(sha);
-                    std::fs::copy(&src_blob, &staged_blob)?;
-                    let staged_sha = sha256_file(&staged_blob)?;
-                    if &staged_sha != sha {
-                        return Err(format!(
-                            "backup aborted: staged blob verification failed for {}",
-                            sha
-                        )
-                        .into());
-                    }
-                    staged_blobs.push((sha.clone(), staged_blob));
+                // Stage all pinned blobs inside our private staging dir so publish phase
+                // inside BackupStoreLock can reuse or publish safely against current store state.
+                let staged_blob = staging_blobs_dir.join(sha);
+                std::fs::copy(&src_blob, &staged_blob)?;
+                let staged_sha = sha256_file(&staged_blob)?;
+                if &staged_sha != sha {
+                    return Err(format!(
+                        "backup aborted: staged blob verification failed for {}",
+                        sha
+                    )
+                    .into());
                 }
+                staged_blobs.push((sha.clone(), staged_blob));
             }
         }
 
@@ -1130,23 +1274,56 @@ impl PersistenceStore {
 
         let db_sha256 = sha256_file(&staging_db)?;
 
-        if abort_before_publish {
+        if let Some(ref checkpoint_path) = hooks.abort_before_publish_checkpoint {
+            use std::io::Write;
+            if let Some(parent) = checkpoint_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            let mut f = std::fs::File::create(checkpoint_path)?;
+            f.write_all(b"REACHED_BACKUP_STAGING_ABORT_CHECKPOINT\n")?;
+            f.sync_all()?;
             std::process::abort();
         }
 
-        // Atomic publish phase: all validations succeeded; never overwrite existing blobs or backup_db_path.
+        // Serialized critical section (CDX-021): acquire exclusive canonicalized backup-store lock
+        // BEFORE PublishCleanupGuard so LIFO Drop guarantees failure cleanup finishes BEFORE lock release.
+        let lock_dir = blobs_dst_dir.unwrap_or(backup_parent);
+        let _store_lock =
+            BackupStoreLock::acquire_with_timeout(lock_dir, Duration::from_secs(30)).await?;
+        let mut publish_guard = PublishCleanupGuard::new();
+
         let mut copied_blob_count = 0usize;
         if let Some(dst_dir) = blobs_dst_dir {
-            std::fs::create_dir_all(dst_dir)?;
             for (sha, staged_blob) in &staged_blobs {
                 let dst_blob = dst_dir.join(sha);
-                let temp_in_dst = dst_dir.join(format!(".tmp.{}.{}.{}", sha, std::process::id(), Uuid::now_v7()));
+                if dst_blob.exists() {
+                    // Existing blob belongs to a prior completed backup: verify integrity without overwriting or tracking for deletion.
+                    let existing_sha = sha256_file(&dst_blob)?;
+                    if &existing_sha != sha {
+                        return Err(format!(
+                            "backup aborted: pre-existing destination blob '{}' failed integrity check",
+                            sha
+                        )
+                        .into());
+                    }
+                    reused_count += 1;
+                    continue;
+                }
+
+                let temp_in_dst = dst_dir.join(format!(
+                    ".tmp.{}.{}.{}",
+                    sha,
+                    std::process::id(),
+                    Uuid::now_v7()
+                ));
                 std::fs::copy(staged_blob, &temp_in_dst)?;
                 let link_res = std::fs::hard_link(&temp_in_dst, &dst_blob);
                 let _ = std::fs::remove_file(&temp_in_dst);
                 match link_res {
                     Ok(()) => {
-                        guard.track_published_blob(dst_blob);
+                        publish_guard.track_published_blob(dst_blob);
                         copied_blob_count += 1;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -1165,11 +1342,21 @@ impl PersistenceStore {
             }
         }
 
+        if let Some(ref notify) = hooks.notify_after_blobs_published {
+            notify.notify_one();
+        }
+        if let Some(ref pause) = hooks.pause_before_db_publish {
+            pause.notified().await;
+        }
+        if hooks.fail_db_publish {
+            return Err("backup aborted: injected db publish failure".into());
+        }
+
         if backup_db_path.exists() {
             return Err("backup aborted: destination appeared concurrently".into());
         }
         std::fs::hard_link(&staging_db, backup_db_path)?;
-        guard.disarm();
+        publish_guard.disarm();
 
         let secrets_excluded = blobs_dst_dir
             .map(|d| !d.join("secrets").exists())

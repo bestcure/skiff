@@ -49,6 +49,57 @@ export function redact(text) {
   return out;
 }
 
+/**
+ * CLD-021: Allowlist-based log sanitization for remote-shareable CLI logs.
+ * Strips non-essential user environment metadata (personal MCP server lists, skills,
+ * slash commands, plugins, agents, memory paths, local pipe/powershell paths) while
+ * keeping verification-required telemetry intact.
+ */
+export function sanitizeShareableLogContent(rawContent) {
+  const normalized = redact(String(rawContent ?? "")).replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  const outLines = lines.map((line) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const obj = JSON.parse(trimmed);
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          if (obj.type === "system" && obj.subtype === "init") {
+            return JSON.stringify({
+              type: obj.type,
+              subtype: obj.subtype,
+              claude_code_version: obj.claude_code_version ?? null,
+              model: obj.model ?? null,
+              permissionMode: obj.permissionMode ?? null,
+              apiKeySource: obj.apiKeySource ?? null,
+              sandbox_enabled: Boolean(obj.sandbox_enabled),
+              cwd: "<FIXTURE_CWD>",
+              sanitized_by: "sp03-allowlist-v1",
+            });
+          }
+          if (obj.event === "init" && obj.init && typeof obj.init === "object") {
+            return JSON.stringify({
+              event: obj.event,
+              conversation_id: obj.conversation_id ?? null,
+              init: {
+                cwd: "<FIXTURE_CWD>",
+                permission_mode: obj.init.permission_mode ?? null,
+                sanitized_by: "sp03-allowlist-v1",
+              },
+            });
+          }
+        }
+      } catch {
+        // Leave non-JSON or partially streamed lines intact after redact()
+      }
+    }
+    return line.replace(/server_name="([^"]+)"/g, (_m, srv) =>
+      srv === "sp03" ? 'server_name="sp03"' : 'server_name="<REDACTED_USER_MCP>"'
+    );
+  });
+  return outLines.join("\n");
+}
+
 export function appendBounded(current, chunk, maxBytes = MAX_CAPTURE_BYTES) {
   if (!chunk || chunk.length === 0) return current;
   const marker = maxBytes === MAX_CAPTURE_BYTES ? "\n[TRUNCATED_AT_2MB]\n" : `\n[TRUNCATED_AT_${maxBytes}B]\n`;

@@ -1,5 +1,6 @@
 use sp05_sqlite_persistence::{
-    sha256_bytes, verify_backup_readonly, AppendMessageInput, PersistenceStore, ResyncResult,
+    sha256_bytes, verify_backup_readonly, AppendMessageInput, BackupStoreLock, PersistenceStore,
+    ResyncResult,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -18,6 +19,22 @@ fn percentile(sorted_ms: &[f64], p: f64) -> f64 {
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("--backup-lock-probe") {
+        use std::io::Write;
+        let lock_dir = PathBuf::from(&args[2]);
+        let ready_file = PathBuf::from(&args[3]);
+        let mode = args.get(4).map(|s| s.as_str()).unwrap_or("hold_then_abort");
+        let _lock = BackupStoreLock::try_acquire(&lock_dir).expect("acquire backup store lock");
+        let mut f = std::fs::File::create(&ready_file).expect("create ready file");
+        f.write_all(b"LOCK_HELD\n").expect("write ready");
+        f.sync_all().expect("sync ready");
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        if mode == "hold_then_abort" {
+            std::process::abort();
+        }
+        return;
+    }
+
     if args.get(1).map(|s| s.as_str()) == Some("--crash-probe") {
         let db_path = PathBuf::from(&args[2]);
         let mode = args[3].as_str();
@@ -27,15 +44,18 @@ async fn main() {
             let backup_path = PathBuf::from(&args[4]);
             let blobs_src = PathBuf::from(&args[5]);
             let blobs_dst = PathBuf::from(&args[6]);
-            let _ = store
+            let checkpoint_path = PathBuf::from(&args[7]);
+            let res = store
                 .crash_probe_backup_staging_abort(
                     "host-test",
                     &backup_path,
                     Some(&blobs_src),
                     Some(&blobs_dst),
+                    &checkpoint_path,
                 )
                 .await;
-            std::process::abort();
+            eprintln!("BACKUP_STAGING_ABORT_DID_NOT_REACH_CHECKPOINT: {:?}", res);
+            std::process::exit(42);
         }
 
         let _ = store

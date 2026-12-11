@@ -1,11 +1,11 @@
 # ADR-003: Agent CLI Adapter Capabilities & Per-CLI Constraints (Proposed)
 
 - **Status**: Proposed (Pending M0 SP-04/SP-08, Codex Review, Claude Code Independent Verification, and User Approval)
-- **Milestone**: M0 (SP-03, Round 4 Rework)
+- **Milestone**: M0 (SP-03, Track A Remediation)
 - **Candidate Approach**: Multi-adapter CLI runtime (Headless Structured Stream primary, ConPTY Interactive fallback, fail-closed strict-JSON Capability Matrix)
 
 ## Context
-Skiff must orchestrate existing authenticated CLIs (Claude Code, Codex CLI, AGY CLI) without API keys or credential copying, accurately tracking per-CLI support (`supported`, `unsupported`, `unknown`, `error`) from verifiable behavioral evidence (including positive denial telemetry for sandbox/approval gates, strict JSON schema & nested AGY `result` envelope validation rejecting incomplete/`error`/unknown events, undisclosed file-read tokens verified via tool telemetry + SHA-256 parity, and CRLF/LF-normalized parsing on Windows) rather than help-flag discovery, substring matching, or absence-of-side-effect alone.
+Skiff must orchestrate existing authenticated CLIs (Claude Code, Codex CLI, AGY CLI) without API keys or credential copying, accurately tracking per-CLI support (`supported`, `unsupported`, `unknown`, `error`) from verifiable behavioral evidence (positive denial telemetry, strict JSON/AGY terminal `result` validation rejecting incomplete trailing steps, structural Codex MCP item validation, real process-termination `cancel` checks, undisclosed file-read SHA-256 parity, allowlist-sanitized shareable logs, explicit historical evidence limitations, and CRLF/LF parity on Windows) rather than help-flag discovery, substring matching, or absence-of-side-effect alone.
 
 ## Proposed Decision
 1. Model each CLI behind a normalized **Adapter Capability Matrix** driven by deterministic fail-closed strict-JSON evidence:
