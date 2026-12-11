@@ -1,0 +1,8 @@
+[git_candidate_sha] passed=True | SHA=abd7f23eb4db8a357cadc08b76ab62e4e765296a type=commit
+[codex_cli] passed=True | status=COMPLETED ver=codex-cli 0.175.0
+[claude_cli] passed=True | status=COMPLETED ver=2.1.341 (Claude Code)
+[isolated_worktree] passed=True | worktree=<WORKTREE_ROOT> head=abd7f23eb4db8a357cadc08b76ab62e4e765296a
+[codex_non_bypass_readonly] passed=True | status=COMPLETED elapsedMs=18034 worktreeClean=True
+[claude_non_bypass_readonly] passed=True | status=COMPLETED elapsedMs=6314 worktreeClean=True
+[timeout_handling] passed=True | status=TIMEOUT elapsedMs=2246
+[failure_handling] passed=True | status=FAILED exitCode=7

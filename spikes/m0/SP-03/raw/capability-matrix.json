@@ -1,5 +1,5 @@
 {
-  "executed_at": "2026-12-10T10:37:26.427Z",
+  "generated_from_logs": true,
   "os": "win32 x64",
   "clis": {
     "claude": {
@@ -18,7 +18,7 @@
       },
       "pty": {
         "status": "unknown",
-        "note": "Timed out under piped stdio; real ConPTY verification deferred to SP-04",
+        "note": "Piped non-TTY probe timed out; real ConPTY verification deferred to SP-04",
         "evidence": "raw/claude/12-pty.log"
       },
       "resume": {
@@ -39,7 +39,7 @@
       },
       "approval": {
         "status": "supported",
-        "note": "dontAsk + permission-prompts none blocks ungranted Write cleanly",
+        "note": "dontAsk + permission-prompts none denied ungranted Write cleanly",
         "evidence": "raw/claude/08-approval.log"
       },
       "live_input": {
@@ -49,11 +49,12 @@
       },
       "cancel": {
         "status": "supported",
+        "note": "Forced process-tree termination (taskkill /F /T) during startup/turn; graceful model-level cancel unverified",
         "evidence": "raw/claude/10-cancel.log"
       },
       "sandbox": {
         "status": "supported",
-        "note": "--restricted removes Bash/WebFetch and confines tools; not OS kernel isolation",
+        "note": "--restricted removed Bash/WebFetch and blocked Write; tool-level restriction, not OS kernel isolation",
         "evidence": "raw/claude/11-sandbox.log"
       },
       "usage": {
@@ -77,7 +78,7 @@
       },
       "pty": {
         "status": "unknown",
-        "note": "TUI requires ConPTY/TTY",
+        "note": "Refused piped non-TTY TERM=dumb; real ConPTY verification deferred to SP-04",
         "evidence": "raw/codex/12-pty.log"
       },
       "resume": {
@@ -95,26 +96,27 @@
       },
       "mcp": {
         "status": "error",
-        "note": "Discovered inline MCP server but failed in exec mode with: MCP tool call requires approval, but approval policy is never",
+        "note": "Discovered inline MCP server but failed in exec mode: MCP tool call requires approval, but approval policy is never",
         "evidence": "raw/codex/07-mcp.log"
       },
       "approval": {
-        "status": "supported",
-        "note": "Supports approval_policy (on-request/never); exec auto-rejects human prompts",
+        "status": "unknown",
+        "note": "Config flag approval_policy=never accepted on read-only turn; protected-action approval decision in exec mode failed (see mcp)",
         "evidence": "raw/codex/08-approval.log"
       },
       "live_input": {
-        "status": "supported",
-        "note": "codex queue --thread for daemon/remote threads; codex exec lacks stream-json stdin",
+        "status": "unknown",
+        "note": "Only CLI discovery (codex queue --help) tested; live thread delivery not exercised; exec lacks stream-json stdin",
         "evidence": "raw/codex/09-live-input.log"
       },
       "cancel": {
         "status": "supported",
+        "note": "Forced process-tree termination (taskkill /F /T) during startup/turn; graceful turn interruption unverified",
         "evidence": "raw/codex/10-cancel.log"
       },
       "sandbox": {
         "status": "supported",
-        "note": "-s read-only enforces Windows OS permission denial (Access Denied)",
+        "note": "-s read-only triggered Windows OS write denial (UnauthorizedAccessException)",
         "evidence": "raw/codex/11-sandbox.log"
       },
       "usage": {
@@ -138,7 +140,7 @@
       },
       "pty": {
         "status": "unknown",
-        "note": "Timed out under piped stdio; real ConPTY verification deferred to SP-04",
+        "note": "Piped non-TTY probe timed out; real ConPTY verification deferred to SP-04",
         "evidence": "raw/agy/12-pty.log"
       },
       "resume": {
@@ -147,7 +149,7 @@
       },
       "image": {
         "status": "supported",
-        "note": "No -i attachment flag; workspace image file inspection supported",
+        "note": "No -i CLI attachment flag; workspace image file inspection supported",
         "evidence": "raw/agy/06-image.log"
       },
       "file": {
@@ -155,13 +157,13 @@
         "evidence": "raw/agy/05-file.log"
       },
       "mcp": {
-        "status": "supported",
-        "note": "Global MCP registry (agy mcp add/list); no per-invocation --mcp-config flag",
+        "status": "unknown",
+        "note": "Only empty global registry listing (agy mcp list) observed; live MCP tool call unexercised; no per-run --mcp-config flag",
         "evidence": "raw/agy/07-mcp.log"
       },
       "approval": {
-        "status": "supported",
-        "note": "--mode (accept-edits|auto|plan) + --dangerously-skip-permissions",
+        "status": "unknown",
+        "note": "--mode plan flag accepted on read-only prompt; protected-action refusal behavior not exercised",
         "evidence": "raw/agy/08-approval.log"
       },
       "live_input": {
@@ -171,11 +173,12 @@
       },
       "cancel": {
         "status": "supported",
+        "note": "Forced process-tree termination (taskkill /F /T) during startup/turn; graceful turn cancellation unverified",
         "evidence": "raw/agy/10-cancel.log"
       },
       "sandbox": {
         "status": "error",
-        "note": "--sandbox --mode auto hit print_timeout (exit 3) at 20s; forbidden_agy.txt not created, but denial unconfirmed due to timeout",
+        "note": "--sandbox --mode auto hit print_timeout (exit 3) at 20s; denial unconfirmed due to timeout",
         "evidence": "raw/agy/11-sandbox.log"
       },
       "usage": {

@@ -23,6 +23,10 @@ dist/
 spikes/**/tmp/
 !spikes/**/raw/**/*.log
 
+# Orchestration worktrees (ephemeral) & keep orchestration reports/logs
+.orchestration/worktrees/
+!.orchestration/reports/**/*.log
+
 # Secrets & OS junk
 .env
 .env.*

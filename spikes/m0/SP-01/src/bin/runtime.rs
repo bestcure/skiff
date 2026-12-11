@@ -6,8 +6,8 @@ use axum::{
 };
 use serde::Deserialize;
 use sp01_independent_runtime::{
-    inspect_lock, now_epoch_ms, query_process_start_time_100ns, write_lock_atomic, HealthResponse,
-    LockStatus, RuntimeEvent, RuntimeLockRecord,
+    inspect_lock, now_epoch_ms, query_process_start_time_100ns, write_lock_atomic, EventLog,
+    EventsPage, ExclusiveLockError, ExclusiveRuntimeLock, HealthResponse, LockStatus,
 };
 use std::path::PathBuf;
 use std::sync::{
@@ -25,13 +25,14 @@ struct AppState {
     instance_id: String,
     auth_token: String,
     worker_ticks: Arc<AtomicU64>,
-    events: Arc<Mutex<Vec<RuntimeEvent>>>,
+    event_log: Arc<Mutex<EventLog>>,
     shutdown: Arc<Notify>,
 }
 
 #[derive(Deserialize)]
 struct EventsQuery {
     after_seq: Option<u64>,
+    limit: Option<usize>,
 }
 
 fn check_auth(headers: &HeaderMap, expected: &str) -> bool {
@@ -48,13 +49,15 @@ async fn health_handler(
     if !check_auth(&headers, &state.auth_token) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let total_events = state.events.lock().unwrap().len();
+    let guard = state.event_log.lock().unwrap();
     Ok(Json(HealthResponse {
         pid: state.pid,
         process_start_time_100ns: state.start_time_100ns,
         runtime_instance_id: state.instance_id.clone(),
         worker_ticks: state.worker_ticks.load(Ordering::SeqCst),
-        total_events,
+        total_retained_events: guard.retained_len(),
+        earliest_retained_seq: guard.earliest_retained_seq(),
+        latest_seq: guard.latest_seq(),
     }))
 }
 
@@ -62,14 +65,14 @@ async fn events_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<EventsQuery>,
-) -> Result<Json<Vec<RuntimeEvent>>, StatusCode> {
+) -> Result<Json<EventsPage>, StatusCode> {
     if !check_auth(&headers, &state.auth_token) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let after = q.after_seq.unwrap_or(0);
-    let guard = state.events.lock().unwrap();
-    let list: Vec<RuntimeEvent> = guard.iter().filter(|e| e.seq > after).cloned().collect();
-    Ok(Json(list))
+    let limit = q.limit.unwrap_or(500).clamp(1, 2000);
+    let guard = state.event_log.lock().unwrap();
+    Ok(Json(guard.query_after(after, limit)))
 }
 
 async fn shutdown_handler(
@@ -83,13 +86,19 @@ async fn shutdown_handler(
     Ok(Json(serde_json::json!({ "status": "shutting_down", "instance_id": state.instance_id })))
 }
 
-fn spawn_detached_child(lock_path: &PathBuf, interval_ms: u64) -> std::io::Result<u32> {
+fn spawn_detached_child(
+    lock_path: &PathBuf,
+    interval_ms: u64,
+    max_retained: usize,
+) -> std::io::Result<std::process::Child> {
     let exe = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--lock-file")
         .arg(lock_path)
         .arg("--worker-interval-ms")
         .arg(interval_ms.to_string())
+        .arg("--max-retained")
+        .arg(max_retained.to_string())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -102,8 +111,20 @@ fn spawn_detached_child(lock_path: &PathBuf, interval_ms: u64) -> std::io::Resul
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
 
-    let child = cmd.spawn()?;
-    Ok(child.id())
+    cmd.spawn()
+}
+
+fn print_already_running(existing: &sp01_independent_runtime::RuntimeLockRecord) {
+    println!(
+        "{}",
+        serde_json::json!({
+            "event": "ALREADY_RUNNING",
+            "pid": existing.pid,
+            "process_start_time_100ns": existing.process_start_time_100ns,
+            "runtime_instance_id": existing.runtime_instance_id,
+            "ipc_addr": existing.ipc_addr
+        })
+    );
 }
 
 #[tokio::main]
@@ -112,6 +133,7 @@ async fn main() {
     let mut lock_path = PathBuf::from("runtime.lock.json");
     let mut detached = false;
     let mut interval_ms: u64 = 250;
+    let mut max_retained: usize = 10_000;
 
     let mut i = 1;
     while i < args.len() {
@@ -124,6 +146,10 @@ async fn main() {
                 interval_ms = args[i + 1].parse().unwrap_or(250);
                 i += 2;
             }
+            "--max-retained" if i + 1 < args.len() => {
+                max_retained = args[i + 1].parse().unwrap_or(10_000);
+                i += 2;
+            }
             "--detached" => {
                 detached = true;
                 i += 1;
@@ -134,48 +160,56 @@ async fn main() {
         }
     }
 
-    match inspect_lock(&lock_path) {
-        Ok(LockStatus::LiveMatch(existing)) => {
-            println!(
-                "{}",
-                serde_json::json!({
-                    "event": "ALREADY_RUNNING",
-                    "pid": existing.pid,
-                    "process_start_time_100ns": existing.process_start_time_100ns,
-                    "runtime_instance_id": existing.runtime_instance_id,
-                    "ipc_addr": existing.ipc_addr
-                })
-            );
-            std::process::exit(2);
-        }
-        Ok(LockStatus::StaleDeadPid(rec)) => {
-            eprintln!(
-                "RECOVERED_STALE_LOCK: reason=dead_pid old_pid={} old_instance_id={}",
-                rec.pid, rec.runtime_instance_id
-            );
-            let _ = std::fs::remove_file(&lock_path);
-        }
-        Ok(LockStatus::StalePidReused {
-            record,
-            observed_start_time,
-        }) => {
-            eprintln!(
-                "RECOVERED_STALE_LOCK: reason=pid_reused pid={} recorded_start={} observed_start={} (did NOT touch unrelated process)",
-                record.pid, record.process_start_time_100ns, observed_start_time
-            );
-            let _ = std::fs::remove_file(&lock_path);
-        }
-        Ok(LockStatus::NoLock) => {}
-        Err(e) => {
-            eprintln!("WARN: lock inspect error: {}", e);
-            let _ = std::fs::remove_file(&lock_path);
-        }
-    }
-
     if detached {
-        let child_pid = spawn_detached_child(&lock_path, interval_ms).expect("spawn detached");
-        // Wait up to 5s for lock file to appear with child_pid
+        // Quick non-blocking pre-check via OS lock; release immediately so child acquires it cleanly
+        match ExclusiveRuntimeLock::try_acquire(&lock_path) {
+            Err(ExclusiveLockError::AlreadyLocked) => {
+                if let Ok(LockStatus::LiveMatch(existing)) = inspect_lock(&lock_path) {
+                    print_already_running(&existing);
+                } else {
+                    eprintln!("ALREADY_LOCKED: exclusive runtime lock is currently held");
+                }
+                std::process::exit(2);
+            }
+            Err(ExclusiveLockError::Io(e)) => {
+                eprintln!("LOCK_ERROR: {}", e);
+                std::process::exit(3);
+            }
+            Ok(_probe_lock) => {
+                drop(_probe_lock);
+            }
+        }
+
+        // Also fail closed in launcher if lockfile is corrupted/unreadable without a live process holding it
+        match inspect_lock(&lock_path) {
+            Ok(LockStatus::LiveMatch(existing)) => {
+                print_already_running(&existing);
+                std::process::exit(2);
+            }
+            Ok(LockStatus::StaleDeadPid(_))
+            | Ok(LockStatus::StalePidReused { .. })
+            | Ok(LockStatus::NoLock) => {}
+            Err(e) => {
+                eprintln!("FAIL_CLOSED: lock inspect error (refusing to delete): {}", e);
+                std::process::exit(3);
+            }
+        }
+
+        let mut child =
+            spawn_detached_child(&lock_path, interval_ms, max_retained).expect("spawn detached");
+        let child_pid = child.id();
+
         for _ in 0..50 {
+            if let Ok(Some(status)) = child.try_wait() {
+                if status.code() == Some(2) {
+                    if let Ok(LockStatus::LiveMatch(existing)) = inspect_lock(&lock_path) {
+                        print_already_running(&existing);
+                    }
+                    std::process::exit(2);
+                }
+                eprintln!("ERROR: detached child exited early with {:?}", status.code());
+                std::process::exit(status.code().unwrap_or(1));
+            }
             if let Ok(LockStatus::LiveMatch(rec)) = inspect_lock(&lock_path) {
                 if rec.pid == child_pid {
                     println!(
@@ -197,6 +231,54 @@ async fn main() {
         std::process::exit(1);
     }
 
+    // Acquire exclusive OS lock BEFORE inspecting or publishing lock_path
+    let _exclusive_lock = match ExclusiveRuntimeLock::try_acquire(&lock_path) {
+        Ok(lock) => lock,
+        Err(ExclusiveLockError::AlreadyLocked) => {
+            if let Ok(LockStatus::LiveMatch(existing)) = inspect_lock(&lock_path) {
+                print_already_running(&existing);
+            } else {
+                eprintln!("ALREADY_LOCKED: exclusive runtime lock held by another process");
+            }
+            std::process::exit(2);
+        }
+        Err(ExclusiveLockError::Io(e)) => {
+            eprintln!("FAIL_CLOSED: failed to acquire exclusive lock: {}", e);
+            std::process::exit(3);
+        }
+    };
+
+    // Inspect lock metadata while holding exclusive OS lock
+    match inspect_lock(&lock_path) {
+        Ok(LockStatus::LiveMatch(existing)) => {
+            print_already_running(&existing);
+            std::process::exit(2);
+        }
+        Ok(LockStatus::StaleDeadPid(rec)) => {
+            eprintln!(
+                "RECOVERED_STALE_LOCK: reason=dead_pid old_pid={} old_instance_id={}",
+                rec.pid, rec.runtime_instance_id
+            );
+            let _ = std::fs::remove_file(&lock_path);
+        }
+        Ok(LockStatus::StalePidReused {
+            record,
+            observed_start_time,
+        }) => {
+            eprintln!(
+                "RECOVERED_STALE_LOCK: reason=pid_reused pid={} recorded_start={} observed_start={} (did NOT touch unrelated process)",
+                record.pid, record.process_start_time_100ns, observed_start_time
+            );
+            let _ = std::fs::remove_file(&lock_path);
+        }
+        Ok(LockStatus::NoLock) => {}
+        Err(e) => {
+            // Fail closed: do NOT delete indeterminate/unparseable lockfile
+            eprintln!("FAIL_CLOSED: lock inspect error (refusing to delete): {}", e);
+            std::process::exit(3);
+        }
+    }
+
     let pid = std::process::id();
     let start_time_100ns = query_process_start_time_100ns(pid)
         .expect("query own process start time")
@@ -209,7 +291,7 @@ async fn main() {
         .expect("bind localhost");
     let addr = listener.local_addr().expect("local_addr").to_string();
 
-    let lock_record = RuntimeLockRecord {
+    let lock_record = sp01_independent_runtime::RuntimeLockRecord {
         pid,
         process_start_time_100ns: start_time_100ns,
         runtime_instance_id: instance_id.clone(),
@@ -219,20 +301,19 @@ async fn main() {
     };
     write_lock_atomic(&lock_path, &lock_record).expect("write lock");
 
-    let events = Arc::new(Mutex::new(vec![RuntimeEvent {
-        seq: 1,
-        runtime_instance_id: instance_id.clone(),
-        kind: "runtime.started".to_string(),
-        worker_tick: 0,
-        message: format!("Runtime {} started on pid {}", instance_id, pid),
-        timestamp_ms: now_epoch_ms(),
-    }]));
+    let mut log = EventLog::new(max_retained);
+    log.push(
+        &instance_id,
+        "runtime.started",
+        0,
+        format!("Runtime {} started on pid {}", instance_id, pid),
+    );
+    let event_log = Arc::new(Mutex::new(log));
     let worker_ticks = Arc::new(AtomicU64::new(0));
     let shutdown = Arc::new(Notify::new());
 
-    // Background worker independent of any UI client connection
     {
-        let events = Arc::clone(&events);
+        let event_log = Arc::clone(&event_log);
         let ticks = Arc::clone(&worker_ticks);
         let iid = instance_id.clone();
         tokio::spawn(async move {
@@ -240,19 +321,13 @@ async fn main() {
             loop {
                 ticker.tick().await;
                 let t = ticks.fetch_add(1, Ordering::SeqCst) + 1;
-                let mut guard = events.lock().unwrap();
-                let next_seq = (guard.len() as u64) + 1;
-                guard.push(RuntimeEvent {
-                    seq: next_seq,
-                    runtime_instance_id: iid.clone(),
-                    kind: "worker.heartbeat".to_string(),
-                    worker_tick: t,
-                    message: format!("Background worker tick #{}", t),
-                    timestamp_ms: now_epoch_ms(),
-                });
-                if guard.len() > 10_000 {
-                    guard.drain(0..1000);
-                }
+                let mut guard = event_log.lock().unwrap();
+                guard.push(
+                    &iid,
+                    "worker.heartbeat",
+                    t,
+                    format!("Background worker tick #{}", t),
+                );
             }
         });
     }
@@ -263,7 +338,7 @@ async fn main() {
         instance_id: instance_id.clone(),
         auth_token,
         worker_ticks,
-        events,
+        event_log,
         shutdown: Arc::clone(&shutdown),
     };
 

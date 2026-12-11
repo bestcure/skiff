@@ -1,0 +1,47 @@
+{
+    "executed_at":  "2026-12-11T09:49:52.1979516+09:00",
+    "candidate_sha":  "abd7f23eb4db8a357cadc08b76ab62e4e765296a",
+    "all_passed":  true,
+    "checks":  [
+                   {
+                       "name":  "git_candidate_sha",
+                       "passed":  true,
+                       "detail":  "SHA=abd7f23eb4db8a357cadc08b76ab62e4e765296a type=commit"
+                   },
+                   {
+                       "name":  "codex_cli",
+                       "passed":  true,
+                       "detail":  "status=COMPLETED ver=codex-cli 0.175.0"
+                   },
+                   {
+                       "name":  "claude_cli",
+                       "passed":  true,
+                       "detail":  "status=COMPLETED ver=2.1.341 (Claude Code)"
+                   },
+                   {
+                       "name":  "isolated_worktree",
+                       "passed":  true,
+                       "detail":  "worktree=<WORKTREE_ROOT> head=abd7f23eb4db8a357cadc08b76ab62e4e765296a"
+                   },
+                   {
+                       "name":  "codex_non_bypass_readonly",
+                       "passed":  true,
+                       "detail":  "status=COMPLETED elapsedMs=18034 worktreeClean=True"
+                   },
+                   {
+                       "name":  "claude_non_bypass_readonly",
+                       "passed":  true,
+                       "detail":  "status=COMPLETED elapsedMs=6314 worktreeClean=True"
+                   },
+                   {
+                       "name":  "timeout_handling",
+                       "passed":  true,
+                       "detail":  "status=TIMEOUT elapsedMs=2246"
+                   },
+                   {
+                       "name":  "failure_handling",
+                       "passed":  true,
+                       "detail":  "status=FAILED exitCode=7"
+                   }
+               ]
+}

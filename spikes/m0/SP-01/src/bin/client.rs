@@ -1,4 +1,4 @@
-use sp01_independent_runtime::{inspect_lock, HealthResponse, LockStatus, RuntimeEvent};
+use sp01_independent_runtime::{inspect_lock, EventsPage, HealthResponse, LockStatus};
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -111,23 +111,31 @@ async fn main() {
     assert_eq!(status, 200);
     let health: HealthResponse = serde_json::from_str(&body).expect("parse health");
     println!(
-        "HEALTH pid={} start={} instance_id={} ticks={} events={}",
+        "HEALTH pid={} start={} instance_id={} ticks={} retained={} earliest={} latest={}",
         health.pid,
         health.process_start_time_100ns,
         health.runtime_instance_id,
         health.worker_ticks,
-        health.total_events
+        health.total_retained_events,
+        health.earliest_retained_seq,
+        health.latest_seq
     );
 
     let mut cursor = after_seq;
     for _ in 0..poll_count {
-        let path = format!("/events?after_seq={}", cursor);
+        let path = format!("/events?after_seq={}&limit=500", cursor);
         let (st, ev_body) = http_request(&record.ipc_addr, "GET", &path, Some(&record.auth_token))
             .await
             .expect("events");
         assert_eq!(st, 200);
-        let evs: Vec<RuntimeEvent> = serde_json::from_str(&ev_body).expect("parse events");
-        for ev in evs {
+        let page: EventsPage = serde_json::from_str(&ev_body).expect("parse events page");
+        if page.truncated {
+            println!(
+                "TRUNCATED_CURSOR requested_after={} earliest_retained={} latest={}",
+                cursor, page.earliest_retained_seq, page.latest_seq
+            );
+        }
+        for ev in page.events {
             cursor = ev.seq;
             println!(
                 "EVENT seq={} kind={} tick={} instance_id={}",

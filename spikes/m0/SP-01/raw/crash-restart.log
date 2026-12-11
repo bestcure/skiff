@@ -1,15 +1,17 @@
-﻿=== TEST 3: PID REUSE / STALE LOCK PROTECTION ===
+=== TEST 3: FAIL-CLOSED ON CORRUPT LOCKFILE ===
+Corrupt lock launch exit=3 err=FAIL_CLOSED: lock inspect error (refusing to delete): key must be a string at line 1 column 2
+=== TEST 4: PID REUSE / STALE LOCK PROTECTION ===
 Launch over forged PID-reused lock exit=0
-Stderr: RECOVERED_STALE_LOCK: reason=pid_reused pid=19728 recorded_start=123456789 observed_start=134413719620841577 (did NOT touch unrelated process)
-Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:53546","pid":18112,"process_start_time_100ns":134413719731630406,"runtime_instance_id":"01a25f7d-3e43-7576-a50e-669bd478055d"}
-Recovered PID=18112 instance_id=01a25f7d-3e43-7576-a50e-669bd478055d (shell PID=19728 untouched)
-=== TEST 4: FORCED CRASH & CLEAN RESTART ===
-taskkill /F /PID 18112 exit=0 out=SUCCESS: The process with PID 18112 has been terminated.
+Stderr: 
+Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:55073","pid":29816,"process_start_time_100ns":134414256670647858,"runtime_instance_id":"01a262b0-8c0f-70f7-b581-04c70bd10a1c"}
+Recovered PID=29816 instance_id=01a262b0-8c0f-70f7-b581-04c70bd10a1c (shell PID=19804 untouched)
+=== TEST 5: FORCED CRASH & CLEAN RESTART ===
+taskkill /F /PID 29816 exit=0 out=SUCCESS: The process with PID 29816 has been terminated.
 Restart after crash exit=0
-Stderr: RECOVERED_STALE_LOCK: reason=dead_pid old_pid=18112 old_instance_id=01a25f7d-3e43-7576-a50e-669bd478055d
-Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:53548","pid":26448,"process_start_time_100ns":134413719739424163,"runtime_instance_id":"01a25f7d-4151-7088-b63d-a49267946116"}
-Final cleanup shutdown exit=0 out=HEALTH pid=26448 start=134413719739424163 instance_id=01a25f7d-4151-7088-b63d-a49267946116 ticks=1 events=2
-EVENT seq=1 kind=runtime.started tick=0 instance_id=01a25f7d-4151-7088-b63d-a49267946116
-EVENT seq=2 kind=worker.heartbeat tick=1 instance_id=01a25f7d-4151-7088-b63d-a49267946116
+Stderr: 
+Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:55078","pid":13584,"process_start_time_100ns":134414256678434051,"runtime_instance_id":"01a262b0-8f16-7149-a619-9c3ba6d61a08"}
+Final cleanup shutdown exit=0 out=HEALTH pid=13584 start=134414256678434051 instance_id=01a262b0-8f16-7149-a619-9c3ba6d61a08 ticks=1 retained=2 earliest=1 latest=2
+EVENT seq=1 kind=runtime.started tick=0 instance_id=01a262b0-8f16-7149-a619-9c3ba6d61a08
+EVENT seq=2 kind=worker.heartbeat tick=1 instance_id=01a262b0-8f16-7149-a619-9c3ba6d61a08
 LAST_SEQ=2
-SHUTDOWN status=200 body={"instance_id":"01a25f7d-4151-7088-b63d-a49267946116","status":"shutting_down"}
+SHUTDOWN status=200 body={"instance_id":"01a262b0-8f16-7149-a619-9c3ba6d61a08","status":"shutting_down"}

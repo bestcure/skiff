@@ -2,12 +2,19 @@
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  appendBounded,
+  FIXTURE_DIR,
+  RAW_DIR,
+  redact,
+  resolveAgyExe,
+  resolveCodexJs,
+  SP03_DIR,
+} from "./lib-probes.mjs";
+import { classifyMatrix } from "./classify-matrix.mjs";
 
-const SP03_DIR = "<REPO_ROOT>\\spikes\\m0\\SP-03";
-const FIXTURE_DIR = path.join(SP03_DIR, "tmp", "fixture");
-const RAW_DIR = path.join(SP03_DIR, "raw");
-const AGY_EXE = "C:\\Users\\<REDACTED_USER>\\AppData\\Local\\agy\\bin\\agy.exe";
-const CODEX_JS = "C:\\Users\\<REDACTED_USER>\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js";
+const AGY_EXE = resolveAgyExe();
+const CODEX_JS = resolveCodexJs();
 
 function runCodex(args, opts = {}) {
   return runProc(process.execPath, [CODEX_JS, ...args], opts);
@@ -19,14 +26,6 @@ function spawnCodex(args, opts = {}) {
 
 for (const cli of ["claude", "codex", "agy"]) {
   fs.mkdirSync(path.join(RAW_DIR, cli), { recursive: true });
-}
-
-function redact(text) {
-  if (!text) return "";
-  return String(text)
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "<REDACTED_EMAIL>")
-    .replace(/(sk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})/g, "<REDACTED_SECRET>")
-    .replace(/("?(?:email|orgId|orgName|organizationId|storedLoginOrganizationUuid|accountId|userId|token|accessToken|refreshToken|apiKey)"?\s*:\s*)"[^"]+"/gi, '$1"<REDACTED>"');
 }
 
 function runProc(cmd, args, opts = {}) {
@@ -47,11 +46,12 @@ function runProc(cmd, args, opts = {}) {
 
     child.stdout.on("data", (d) => {
       if (firstChunkMs === null) firstChunkMs = Date.now() - t0;
-      stdout += d.toString("utf8");
-      if (opts.onStdout) opts.onStdout(d.toString("utf8"), child);
+      const chunk = d.toString("utf8");
+      stdout = appendBounded(stdout, chunk);
+      if (opts.onStdout) opts.onStdout(chunk, child);
     });
     child.stderr.on("data", (d) => {
-      stderr += d.toString("utf8");
+      stderr = appendBounded(stderr, d.toString("utf8"));
     });
 
     if (opts.stdinData !== undefined) {
@@ -629,15 +629,10 @@ async function probeAgy() {
 }
 
 async function main() {
-  const matrix = {
-    executed_at: new Date().toISOString(),
-    os: `${process.platform} ${process.arch}`,
-    clis: {
-      claude: await probeClaude(),
-      codex: await probeCodex(),
-      agy: await probeAgy(),
-    },
-  };
+  await probeClaude();
+  await probeCodex();
+  await probeAgy();
+  const matrix = classifyMatrix(RAW_DIR);
   fs.writeFileSync(path.join(RAW_DIR, "capability-matrix.json"), JSON.stringify(matrix, null, 2), "utf8");
   console.log("SP-03 PROBES COMPLETED");
 }

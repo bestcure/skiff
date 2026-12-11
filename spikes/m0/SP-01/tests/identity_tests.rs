@@ -1,5 +1,6 @@
 use sp01_independent_runtime::{
-    inspect_lock, query_process_start_time_100ns, write_lock_atomic, LockStatus, RuntimeLockRecord,
+    inspect_lock, query_process_start_time_100ns, write_lock_atomic, EventLog, ExclusiveLockError,
+    ExclusiveRuntimeLock, LockStatus, RuntimeLockRecord,
 };
 use std::path::PathBuf;
 
@@ -30,7 +31,6 @@ fn detects_live_self_and_pid_reuse_mismatch() {
     write_lock_atomic(&lock_path, &live_record).unwrap();
     assert_eq!(inspect_lock(&lock_path).unwrap(), LockStatus::LiveMatch(live_record.clone()));
 
-    // Forge start_time mismatch to simulate OS reusing a PID for an unrelated process
     let forged = RuntimeLockRecord {
         process_start_time_100ns: real_start.saturating_sub(999_999),
         ..live_record
@@ -53,7 +53,6 @@ fn detects_dead_pid() {
     let lock_path = temp_lock_path("dead_pid_test.lock.json");
     let _ = std::fs::remove_file(&lock_path);
 
-    // 4_294_967_290 is invalid/non-existent PID on Windows
     let dead = RuntimeLockRecord {
         pid: 4_294_967_290,
         process_start_time_100ns: 12345,
@@ -65,4 +64,72 @@ fn detects_dead_pid() {
     write_lock_atomic(&lock_path, &dead).unwrap();
     assert_eq!(inspect_lock(&lock_path).unwrap(), LockStatus::StaleDeadPid(dead));
     let _ = std::fs::remove_file(&lock_path);
+}
+
+#[test]
+fn exclusive_lock_prevents_concurrent_owners() {
+    let lock_path = temp_lock_path("exclusive_race_test.lock.json");
+    let lock1 = ExclusiveRuntimeLock::try_acquire(&lock_path).expect("first lock succeeds");
+    match ExclusiveRuntimeLock::try_acquire(&lock_path) {
+        Err(ExclusiveLockError::AlreadyLocked) => {}
+        Ok(_) => panic!("second concurrent lock must fail"),
+        Err(ExclusiveLockError::Io(e)) => panic!("unexpected io error: {}", e),
+    }
+    drop(lock1);
+    let _lock2 = ExclusiveRuntimeLock::try_acquire(&lock_path).expect("lock succeeds after drop");
+}
+
+#[cfg(windows)]
+#[test]
+fn lock_file_has_user_only_dacl() {
+    use sp01_independent_runtime::read_file_sddl;
+
+    let lock_path = temp_lock_path("acl_test.lock.json");
+    let _ = std::fs::remove_file(&lock_path);
+    let rec = RuntimeLockRecord {
+        pid: std::process::id(),
+        process_start_time_100ns: 1,
+        runtime_instance_id: "01900000-0000-7000-8000-000000000003".to_string(),
+        ipc_addr: "127.0.0.1:45002".to_string(),
+        auth_token: "secret-bearer-token".to_string(),
+        started_at_epoch_ms: 1,
+    };
+    write_lock_atomic(&lock_path, &rec).unwrap();
+    let sddl = read_file_sddl(&lock_path).expect("read SDDL");
+    assert!(sddl.starts_with("D:P"), "DACL must be protected (no inherited ACEs), got {}", sddl);
+    // Count ACEs '(A;' - should be exactly 1 ACE for the current user SID, no Everyone (WD) or Users (BU)
+    let ace_count = sddl.matches("(A;").count();
+    assert_eq!(ace_count, 1, "Expected exactly 1 allow ACE, got {}: {}", ace_count, sddl);
+    assert!(!sddl.contains(";;;WD)"), "Must not grant Everyone: {}", sddl);
+    assert!(!sddl.contains(";;;BU)"), "Must not grant Builtin Users: {}", sddl);
+    let _ = std::fs::remove_file(&lock_path);
+}
+
+#[test]
+fn event_log_remains_strictly_monotonic_past_capacity_and_flags_truncation() {
+    let mut log = EventLog::new(10_000);
+    let mut prev_seq = 0;
+    for i in 1..=11_000u64 {
+        let ev = log.push("iid-1", "tick", i, format!("m{}", i));
+        assert_eq!(ev.seq, i);
+        assert!(ev.seq > prev_seq, "sequence regressed at {}", i);
+        prev_seq = ev.seq;
+    }
+
+    assert_eq!(log.latest_seq(), 11_000);
+    assert!(log.earliest_retained_seq() > 1, "oldest events should be evicted");
+    assert_eq!(log.retained_len(), 10_000);
+
+    // Stale cursor (before earliest retained) must flag truncated = true
+    let stale_page = log.query_after(5, 100);
+    assert!(stale_page.truncated, "stale cursor must report truncated=true");
+    assert!(stale_page.has_more);
+    assert_eq!(stale_page.events.len(), 100);
+
+    // Fresh cursor near tail must have truncated = false and deliver latest event
+    let tail_page = log.query_after(10_995, 100);
+    assert!(!tail_page.truncated);
+    assert!(!tail_page.has_more);
+    assert_eq!(tail_page.events.len(), 5);
+    assert_eq!(tail_page.events.last().unwrap().seq, 11_000);
 }

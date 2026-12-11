@@ -1,22 +1,24 @@
-# SP-03 — Agent CLI Capability Matrix Spike Report
+# SP-03 — Agent CLI Capability Matrix Spike Report (Round 1 Rework)
 
 - **Spike ID**: SP-03
-- **Branch**: `spike/m0-wave1` (base `d23f7e8`)
+- **Branch**: `spike/m0-wave1` (Rework addressing `CDX-006`, `CDX-007`, `CDX-008`, `CDX-009`, `CDX-013`)
 - **Environment**: Windows 11 (`10.0.26300.0`, `x86_64`), Node `v24.13.0`
   - **Claude Code**: `2.1.341 (Claude Code)`
   - **Codex CLI**: `codex-cli 0.175.0`
-  - **AGY CLI**: `1.5.27` (`AppData\Local\agy\bin\agy.exe`)
+  - **AGY CLI**: `1.5.27` (`%LOCALAPPDATA%\agy\bin\agy.exe`)
 - **Verdict**: **Validated with Constraints**
 
 ## 1. Objective
-Empirically probe the 13 capabilities (`auth`, `headless`, `stream`, `pty`, `resume`, `image`, `file`, `mcp`, `approval`, `live_input`, `cancel`, `sandbox`, `usage`) across all three installed CLIs using existing authenticated subscriptions (no API keys, no credential copying) against disposable fixtures (`hello.txt`, `sample.png`, `echo-mcp.mjs`, temp Git repo).
+Empirically probe 13 capabilities (`auth`, `headless`, `stream`, `pty`, `resume`, `image`, `file`, `mcp`, `approval`, `live_input`, `cancel`, `sandbox`, `usage`) across all three installed CLIs using existing authenticated subscriptions (no API keys, no credential copying, zero PII/username leaks) against disposable fixtures (`hello.txt`, `sample.png`, `echo-mcp.mjs`, temp Git repo), with deterministic fail-closed matrix classification reproduced directly from raw logs.
 
 ## 2. Commands & Fixtures
-- Fixture setup: [`setup-fixture.ps1`](setup-fixture.ps1), [`echo-mcp.mjs`](echo-mcp.mjs)
-- Probe scripts: [`run-probes.mjs`](run-probes.mjs), [`run-reprobes.mjs`](run-reprobes.mjs)
+- Fixture setup (worktree-portable via `$PSScriptRoot`): [`setup-fixture.ps1`](setup-fixture.ps1), [`echo-mcp.mjs`](echo-mcp.mjs)
+- Shared portable helpers & redactor (2 MB capture cap + `C:\Users\<REDACTED_USER>`): [`lib-probes.mjs`](lib-probes.mjs)
+- Probe runners: [`run-probes.mjs`](run-probes.mjs), [`run-reprobes.mjs`](run-reprobes.mjs)
+- Fail-closed deterministic classifier & regression test: [`classify-matrix.mjs`](classify-matrix.mjs), [`test-classifier.mjs`](test-classifier.mjs)
 - Machine-readable matrix: [`raw/capability-matrix.json`](raw/capability-matrix.json)
 
-## 3. Observed Capability Matrix
+## 3. Observed Capability Matrix (Reproduced by `classify-matrix.mjs`)
 
 | Capability | Claude Code (`2.1.341`) | Codex CLI (`0.175.0`) | AGY CLI (`1.5.27`) |
 |---|---|---|---|
@@ -27,22 +29,17 @@ Empirically probe the 13 capabilities (`auth`, `headless`, `stream`, `pty`, `res
 | `resume` | `supported` (`--resume <session_id>`, recalled `SKIFF_NONCE_7319`) | `supported` (`codex exec resume <thread_id>`, recalled `SKIFF_NONCE_8420`) | `supported` (`--resume <conversation_id>`, recalled `SKIFF_NONCE_9531`) |
 | `image` | `supported` (Read `sample.png` → `SKIFF42`) | `supported` (`-i sample.png` → `SKIFF42`) | `supported` (workspace file read `sample.png` → `SKIFF42`; no `-i` attachment flag) |
 | `file` | `supported` (`hello.txt` → `SKIFF_SP03_FILE_TOKEN_9481`) | `supported` (`hello.txt` → `SKIFF_SP03_FILE_TOKEN_9481`) | `supported` (`hello.txt` → `SKIFF_SP03_FILE_TOKEN_9481`) |
-| `mcp` | `supported` (`--mcp-config --strict-mcp-config` → `SKIFF_MCP_ECHO:PING42`) | **`error`** (discovered `sp03.skiff_sp03_echo`, blocked in `exec`: `MCP tool call requires approval, but approval policy is never`) | `supported` (global registry `agy mcp add/list`; no per-run `--mcp-config` flag; `acp` mode also available) |
-| `approval` | `supported` (`dontAsk` + `--permission-prompts none` denied `Write`) | `supported` (`approval_policy` config; `exec` rejects interactive human prompts) | `supported` (`--mode plan/accept-edits/auto`) |
-| `live_input` | `supported` (2-turn `--input-format stream-json` recalled `LIVE_TOKEN_111`) | `supported` (`codex queue --thread` for daemon/remote threads; `exec` lacks stream stdin) | **`unknown`** (`--input-format stream-json` exists, rejected `type=user` with `missing the "event" field`) |
-| `cancel` | `supported` (terminated mid-stream in `1.10s`) | `supported` (terminated mid-stream in `2.06s`) | `supported` (terminated mid-stream in `3.30s`) |
-| `sandbox` | `supported` (`--restricted` removes Bash/WebFetch; tool-level, not OS isolation) | `supported` (`-s read-only` triggered OS `UnauthorizedAccessException`) | **`error`** (`--sandbox --mode auto` hit `print_timeout` at 20s; denial unconfirmed) |
+| `mcp` | `supported` (`--mcp-config --strict-mcp-config` → `SKIFF_MCP_ECHO:PING42`) | **`error`** (discovered `sp03.skiff_sp03_echo`, failed in `exec`: `MCP tool call requires approval, but approval policy is never`) | **`unknown`** (only empty `agy mcp list` observed; live MCP tool call unexercised) |
+| `approval` | `supported` (`dontAsk` + `--permission-prompts none` denied `Write`) | **`unknown`** (`approval_policy=never` accepted on read-only turn; protected-action approval in `exec` failed in `mcp`) | **`unknown`** (`--mode plan` accepted on read-only prompt; protected-action refusal unexercised) |
+| `live_input` | `supported` (2-turn `--input-format stream-json` recalled `LIVE_TOKEN_111`) | **`unknown`** (`codex queue --help` discovery only; live thread delivery unexercised; `exec` lacks stream stdin) | **`unknown`** (`--input-format stream-json` exists, rejected `type=user` with `missing the "event" field`) |
+| `cancel` | `supported` (constraint: forced `taskkill /F /T` in `1.10s`; graceful model turn interrupt unverified) | `supported` (constraint: forced `taskkill /F /T` in `2.06s`; graceful turn interrupt unverified) | `supported` (constraint: forced `taskkill /F /T` in `3.30s`; graceful turn interrupt unverified) |
+| `sandbox` | `supported` (`--restricted` removed Bash/WebFetch and blocked `Write`; tool-level, not OS isolation) | `supported` (`-s read-only` triggered OS `UnauthorizedAccessException`) | **`error`** (`--sandbox --mode auto` hit `print_timeout` `exit=3` at 20s; denial unconfirmed) |
 | `usage` | `supported` (`usage` + `modelUsage` in `stream-json`/`json`) | `supported` (`turn.completed.usage`) | `supported` (`agy usage --json` + per-turn `usage`) |
 
-## 4. Key Constraints & Integration Findings
-1. **Per-Run vs Global MCP**: Only Claude Code supports clean per-invocation `--mcp-config --strict-mcp-config`. Codex `exec` rejected inline `-c mcp_servers` tool calls requiring approval even under `approval_policy="never"` (needs trusted project/config or `--dangerously-bypass-approvals-and-sandbox` testing). AGY manages MCP via global `agy mcp` registry (or `agy acp`), not per-run config file flags.
-2. **Heterogeneous Stream & Input Schemas**:
-   - Claude uses `{"type":"system"|"assistant"|"result"}` and accepts `{"type":"user", "message": ...}` via stdin.
-   - Codex uses `{"type":"thread.started"|"turn.started"|"item.completed"|"turn.completed"}` and queues follow-ups via `codex queue` or `exec resume`.
-   - AGY uses `{"event":"init"|"step_update"|"result"}` and expects an `"event"` key for `--input-format stream-json` (exact input schema still needs verification).
-3. **Windows `codex.cmd` Spawning**: On Windows, `codex` is an npm `.cmd` shim (`codex.js`), so Rust/Node must invoke `node codex.js` (or resolve `.cmd` safely) rather than assuming a `.exe` binary.
-4. **Sandbox Enforcement Divergence**: Codex `-s read-only` enforces Windows filesystem denial (`Access Denied`) at OS level, whereas Claude `--restricted` is application-level tool restriction (still requiring OS/container isolation in SP-08 for L2/L3 guarantees).
-5. **Interactive PTY Untested Here**: Pipe-based non-TTY checks confirmed all 3 CLIs require a real ConPTY/TTY for interactive mode (`SP-04` scope).
+## 4. Key Constraints & Reproducibility Guarantees
+1. **Fail-Closed Classifier**: `classify-matrix.mjs` fails closed on `TIMED_OUT: true`, `EXIT_CODE != 0`, `"status":"ERROR"`, or `"finished_reason":"print_timeout"`, and `test-classifier.mjs` verifies exact parity with `capability-matrix.json`.
+2. **PII / Path Redaction**: All committed raw logs sanitize Windows profile directories (`C:\Users\<REDACTED_USER>`) alongside emails, JWTs, and API keys.
+3. **Interactive PTY & Unexercised Flows**: Piped checks leave `pty` (`all 3`), `codex.live_input`, `codex.approval`, `agy.mcp`, `agy.approval`, and `agy.live_input` as `unknown`, plus `codex.mcp` and `agy.sandbox` as `error` until verified in SP-04/SP-08/M2.
 
 ## 5. Raw Evidence
 - Capability Matrix JSON: [`raw/capability-matrix.json`](raw/capability-matrix.json)

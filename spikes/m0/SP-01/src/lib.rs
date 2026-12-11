@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::collections::VecDeque;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -24,12 +25,314 @@ pub struct RuntimeEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventsPage {
+    pub events: Vec<RuntimeEvent>,
+    pub earliest_retained_seq: u64,
+    pub latest_seq: u64,
+    pub truncated: bool,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub pid: u32,
     pub process_start_time_100ns: u64,
     pub runtime_instance_id: String,
     pub worker_ticks: u64,
-    pub total_events: usize,
+    pub total_retained_events: usize,
+    pub earliest_retained_seq: u64,
+    pub latest_seq: u64,
+}
+
+pub struct EventLog {
+    next_seq: u64,
+    earliest_retained_seq: u64,
+    max_retained: usize,
+    events: VecDeque<RuntimeEvent>,
+}
+
+impl EventLog {
+    pub fn new(max_retained: usize) -> Self {
+        Self {
+            next_seq: 1,
+            earliest_retained_seq: 1,
+            max_retained: max_retained.max(1),
+            events: VecDeque::new(),
+        }
+    }
+
+    pub fn push(&mut self, runtime_instance_id: &str, kind: &str, worker_tick: u64, message: String) -> RuntimeEvent {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+
+        if self.events.len() >= self.max_retained {
+            let drain_count = (self.max_retained / 10).max(1).min(self.events.len());
+            for _ in 0..drain_count {
+                self.events.pop_front();
+            }
+            self.earliest_retained_seq = self.events.front().map(|e| e.seq).unwrap_or(seq);
+        }
+
+        if self.events.is_empty() {
+            self.earliest_retained_seq = seq;
+        }
+
+        let ev = RuntimeEvent {
+            seq,
+            runtime_instance_id: runtime_instance_id.to_string(),
+            kind: kind.to_string(),
+            worker_tick,
+            message,
+            timestamp_ms: now_epoch_ms(),
+        };
+        self.events.push_back(ev.clone());
+        ev
+    }
+
+    pub fn query_after(&self, after_seq: u64, limit: usize) -> EventsPage {
+        let latest_seq = self.next_seq.saturating_sub(1);
+        let truncated = latest_seq > 0 && after_seq.saturating_add(1) < self.earliest_retained_seq;
+        let max_items = limit.max(1);
+        let mut collected: Vec<RuntimeEvent> = self
+            .events
+            .iter()
+            .filter(|e| e.seq > after_seq)
+            .take(max_items + 1)
+            .cloned()
+            .collect();
+        let has_more = collected.len() > max_items;
+        if has_more {
+            collected.truncate(max_items);
+        }
+        EventsPage {
+            events: collected,
+            earliest_retained_seq: self.earliest_retained_seq,
+            latest_seq,
+            truncated,
+            has_more,
+        }
+    }
+
+    pub fn retained_len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn earliest_retained_seq(&self) -> u64 {
+        self.earliest_retained_seq
+    }
+
+    pub fn latest_seq(&self) -> u64 {
+        self.next_seq.saturating_sub(1)
+    }
+}
+
+#[derive(Debug)]
+pub enum ExclusiveLockError {
+    AlreadyLocked,
+    Io(io::Error),
+}
+
+pub struct ExclusiveRuntimeLock {
+    _file: File,
+    path: PathBuf,
+}
+
+impl ExclusiveRuntimeLock {
+    pub fn try_acquire(lock_path: &Path) -> Result<Self, ExclusiveLockError> {
+        let exclusive_path = PathBuf::from(format!("{}.exclusivelock", lock_path.display()));
+        if let Some(parent) = exclusive_path.parent() {
+            fs::create_dir_all(parent).map_err(ExclusiveLockError::Io)?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&exclusive_path)
+            .map_err(ExclusiveLockError::Io)?;
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::{ERROR_LOCK_VIOLATION, HANDLE};
+            use windows_sys::Win32::Storage::FileSystem::{
+                LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+            };
+            use windows_sys::Win32::System::IO::OVERLAPPED;
+
+            let handle = file.as_raw_handle() as HANDLE;
+            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+            let ok = unsafe {
+                LockFileEx(
+                    handle,
+                    LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                    0,
+                    1,
+                    0,
+                    &mut overlapped,
+                )
+            };
+            if ok == 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) {
+                    return Err(ExclusiveLockError::AlreadyLocked);
+                }
+                return Err(ExclusiveLockError::Io(err));
+            }
+        }
+
+        Ok(Self {
+            _file: file,
+            path: exclusive_path,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[cfg(windows)]
+pub fn apply_user_only_acl(path: &Path) -> io::Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HLOCAL};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL,
+        DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PROTECTED_DACL_SECURITY_INFORMATION,
+        TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        let mut needed: u32 = 0;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+        let mut buf = vec![0u8; needed as usize];
+        let ok_info = GetTokenInformation(
+            token,
+            TokenUser,
+            buf.as_mut_ptr() as *mut _,
+            needed,
+            &mut needed,
+        );
+        CloseHandle(token);
+        if ok_info == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut sid_wstr: *mut u16 = std::ptr::null_mut();
+        if ConvertSidToStringSidW(token_user.User.Sid, &mut sid_wstr) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut len = 0usize;
+        while *sid_wstr.add(len) != 0 {
+            len += 1;
+        }
+        let sid_str = String::from_utf16_lossy(std::slice::from_raw_parts(sid_wstr, len));
+        LocalFree(sid_wstr as HLOCAL);
+
+        let sddl = format!("D:P(A;;FA;;;{})", sid_str);
+        let sddl_w: Vec<u16> = OsStr::new(&sddl).encode_wide().chain(Some(0)).collect();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_w.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+
+        let mut dacl_present = 0i32;
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut dacl_defaulted = 0i32;
+        let ok_dacl = GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted);
+        if ok_dacl == 0 || dacl_present == 0 || dacl.is_null() {
+            LocalFree(sd as HLOCAL);
+            return Err(io::Error::new(io::ErrorKind::Other, "failed to extract DACL"));
+        }
+
+        let path_w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let status = SetNamedSecurityInfoW(
+            path_w.as_ptr() as *mut u16,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            dacl,
+            std::ptr::null_mut(),
+        );
+        LocalFree(sd as HLOCAL);
+
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn read_file_sddl(path: &Path) -> io::Result<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HLOCAL};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1,
+        SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+    unsafe {
+        let path_w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let status = GetNamedSecurityInfoW(
+            path_w.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let mut str_sd: *mut u16 = std::ptr::null_mut();
+        let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut str_sd,
+            std::ptr::null_mut(),
+        );
+        LocalFree(sd as HLOCAL);
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut len = 0usize;
+        while *str_sd.add(len) != 0 {
+            len += 1;
+        }
+        let out = String::from_utf16_lossy(std::slice::from_raw_parts(str_sd, len));
+        LocalFree(str_sd as HLOCAL);
+        Ok(out)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_user_only_acl(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -43,7 +346,6 @@ pub fn query_process_start_time_100ns(pid: u32) -> io::Result<Option<u64>> {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
             let err = io::Error::last_os_error();
-            // ERROR_INVALID_PARAMETER (87) means PID does not exist
             if err.raw_os_error() == Some(87) {
                 return Ok(None);
             }
@@ -124,10 +426,12 @@ pub fn write_lock_atomic(lock_path: &Path, record: &RuntimeLockRecord) -> io::Re
     let json = serde_json::to_string_pretty(record)
         .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
     fs::write(&tmp_path, json)?;
+    apply_user_only_acl(&tmp_path)?;
     if lock_path.exists() {
-        let _ = fs::remove_file(lock_path);
+        fs::remove_file(lock_path)?;
     }
     fs::rename(&tmp_path, lock_path)?;
+    apply_user_only_acl(lock_path)?;
     Ok(())
 }
 

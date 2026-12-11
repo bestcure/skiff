@@ -1,0 +1,17 @@
+{
+    "agent":  "codex",
+    "candidate_sha":  "abd7f23eb4db8a357cadc08b76ab62e4e765296a",
+    "verified_worktree_sha":  "abd7f23eb4db8a357cadc08b76ab62e4e765296a",
+    "worktree_clean":  true,
+    "worktree_dirty_files":  "",
+    "bypass_flags_used":  false,
+    "sandbox_mode":  "read-only",
+    "status":  "COMPLETED",
+    "exit_code":  0,
+    "timed_out":  false,
+    "elapsed_ms":  285635,
+    "raw_report_exists":  true,
+    "raw_report_sha256":  "3c787ba08bf2b9ff7909590cea23d070270e880c0c157143828273809d70fca0",
+    "raw_events_sha256":  "7b08bf6a1531cedcde5c476ac3a76d8737cd19a97b3e610f385af2de3d4aabd9",
+    "executed_at":  "2026-12-11T09:54:59.6660906+09:00"
+}

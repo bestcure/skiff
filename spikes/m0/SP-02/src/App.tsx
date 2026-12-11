@@ -3,20 +3,21 @@ import { invoke } from "@tauri-apps/api/core";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 interface ProbeReportPayload {
-  domLoadedMs: number;
-  firstPaintMs: number;
+  effectMountMs: number;
+  firstContentfulPaintMs: number | null;
+  afterClipboardProbeMs: number;
   innerWidth: number;
   innerHeight: number;
   devicePixelRatio: number;
   clipboardRoundtripOk: boolean;
   clipboardError: string | null;
-  interceptedShortcuts: string[];
+  syntheticJsShortcutsIntercepted: string[];
 }
 
 interface ProbeResponse {
   probeMode: boolean;
   setupElapsedMs: number;
-  totalStartupMs: number;
+  totalProbeReadyMs: number;
   platform: string;
 }
 
@@ -31,6 +32,7 @@ const SHORTCUT_CANDIDATES = [
   { key: "r", ctrl: true, label: "Ctrl+R" },
   { key: "f", ctrl: true, label: "Ctrl+F" },
   { key: "p", ctrl: true, label: "Ctrl+P" },
+  { key: "F5", ctrl: false, label: "F5" },
 ];
 
 export default function App() {
@@ -41,8 +43,11 @@ export default function App() {
   useEffect(() => {
     const intercepted: string[] = [];
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey) {
-        const combo = `${e.ctrlKey ? "Ctrl" : "Meta"}+${e.key.toUpperCase()}`;
+      if (e.ctrlKey || e.metaKey || e.key === "F5") {
+        const combo =
+          e.key === "F5"
+            ? "F5"
+            : `${e.ctrlKey ? "Ctrl" : "Meta"}+${e.key.toUpperCase()}`;
         e.preventDefault();
         if (!intercepted.includes(combo)) {
           intercepted.push(combo);
@@ -53,10 +58,9 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown, { capture: true });
 
     const runProbe = async () => {
-      await invoke("diag_log", { msg: "JS_EFFECT_START" }).catch(() => {});
-      const domLoadedMs = Math.round(performance.now() * 100) / 100;
+      const effectMountMs = Math.round(performance.now() * 100) / 100;
 
-      // Dispatch synthetic KeyboardEvents to test JS-level interception flags
+      // Synthetic JS dispatch checks JS capture listener registration only (does NOT test OS/native WebView2 hardware accelerators)
       for (const sc of SHORTCUT_CANDIDATES) {
         const ev = new KeyboardEvent("keydown", {
           key: sc.key,
@@ -71,7 +75,6 @@ export default function App() {
       let clipboardError: string | null = null;
       const probeToken = `skiff-sp02-clip-${Date.now()}`;
       try {
-        await invoke("diag_log", { msg: "BEFORE_CLIPBOARD" }).catch(() => {});
         await writeText(probeToken);
         const readBack = await readText();
         clipboardRoundtripOk = readBack === probeToken;
@@ -81,31 +84,33 @@ export default function App() {
       } catch (err) {
         clipboardError = String(err);
       }
-      await invoke("diag_log", { msg: `AFTER_CLIPBOARD ok=${clipboardRoundtripOk} err=${clipboardError}` }).catch(() => {});
 
       const finishProbe = async () => {
-        const firstPaintMs = Math.round(performance.now() * 100) / 100;
+        const afterClipboardProbeMs = Math.round(performance.now() * 100) / 100;
+        const paintEntries = performance.getEntriesByType("paint");
+        const fcp = paintEntries.find((p) => p.name === "first-contentful-paint");
+        const firstContentfulPaintMs = fcp ? Math.round(fcp.startTime * 100) / 100 : null;
+
         const payload: ProbeReportPayload = {
-          domLoadedMs,
-          firstPaintMs,
+          effectMountMs,
+          firstContentfulPaintMs,
+          afterClipboardProbeMs,
           innerWidth: window.innerWidth,
           innerHeight: window.innerHeight,
           devicePixelRatio: window.devicePixelRatio,
           clipboardRoundtripOk,
           clipboardError,
-          interceptedShortcuts: intercepted,
+          syntheticJsShortcutsIntercepted: intercepted,
         };
         try {
-          await invoke("diag_log", { msg: "CALLING_REPORT_PROBE_READY" }).catch(() => {});
           const res = await invoke<ProbeResponse>("report_probe_ready", { payload });
           setInfo(res);
           setStatus(
             res.probeMode
-              ? `Probe saved (${res.totalStartupMs.toFixed(1)} ms). Exiting...`
-              : `Ready (setup=${res.setupElapsedMs.toFixed(1)} ms, firstPaint=${firstPaintMs} ms)`
+              ? `Probe saved (${res.totalProbeReadyMs.toFixed(1)} ms). Exiting...`
+              : `Ready (setup=${res.setupElapsedMs.toFixed(1)} ms, effectMount=${effectMountMs} ms)`
           );
         } catch (err) {
-          await invoke("diag_log", { msg: `REPORT_ERROR ${String(err)}` }).catch(() => {});
           setStatus(`Probe IPC error: ${String(err)}`);
         }
       };
@@ -120,7 +125,6 @@ export default function App() {
       setTimeout(() => {
         if (!fired) {
           fired = true;
-          void invoke("diag_log", { msg: "RAF_FALLBACK_TIMEOUT" }).catch(() => {});
           void finishProbe();
         }
       }, 1500);
@@ -212,7 +216,7 @@ export default function App() {
           <div>Last Key: {lastShortcut}</div>
           {info && (
             <div>
-              Setup: {info.setupElapsedMs.toFixed(1)} ms | Total: {info.totalStartupMs.toFixed(1)} ms
+              Setup: {info.setupElapsedMs.toFixed(1)} ms | Total: {info.totalProbeReadyMs.toFixed(1)} ms
             </div>
           )}
         </div>

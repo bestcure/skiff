@@ -2,10 +2,12 @@
   "schema_version": 1,
   "host_id": "host-sp05",
   "snapshot_watermark_seq": 10,
-  "db_sha256": "aaff97b9a827718e0958faf410202f5fad1e91cffae51970b2a0210798bbc936",
+  "pruned_through_seq": 0,
+  "db_sha256": "6749c1ace1ba1ebc4ee3db9a29ed5082bd31defeb4ca16b8cac61e6588941539",
   "pinned_artifact_sha256s": [
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    "36e3acd60e1b6b7d74675ff962e38aafc4cd0f5e45b3d203d66be9face672528"
   ],
+  "copied_blob_count": 1,
   "secrets_excluded": true,
   "external_repos_separate": true
 }

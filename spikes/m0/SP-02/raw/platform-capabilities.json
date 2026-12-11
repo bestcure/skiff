@@ -1,11 +1,16 @@
 {
+  "after_clipboard_probe_ms": 164.6,
   "arch": "x86_64",
   "clipboard_error": null,
   "clipboard_roundtrip_ok": true,
   "device_pixel_ratio": 1.0,
-  "dom_loaded_ms": 78.4,
-  "first_paint_ms": 212.3,
-  "intercepted_shortcuts_js": [
+  "effect_mount_ms": 58.2,
+  "first_contentful_paint_ms": null,
+  "native_accelerator_suppression_verified": false,
+  "platform": "windows",
+  "run_label": "warm-3",
+  "setup_elapsed_ms": 431.61,
+  "synthetic_js_shortcuts_intercepted": [
     "Ctrl+K",
     "Ctrl+1",
     "Ctrl+2",
@@ -15,12 +20,10 @@
     "Ctrl+,",
     "Ctrl+R",
     "Ctrl+F",
-    "Ctrl+P"
+    "Ctrl+P",
+    "F5"
   ],
-  "platform": "windows",
-  "run_label": "warm-3",
-  "setup_elapsed_ms": 519.21,
-  "total_startup_ms": 718.12,
+  "total_probe_ready_ms": 585.85,
   "window_inner_height": 720,
   "window_inner_width": 1280
 }
