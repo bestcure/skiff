@@ -2,12 +2,91 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, Mutex};
 use uuid::Uuid;
+
+#[cfg(not(windows))]
+static IN_PROCESS_DB_LOCKS: std::sync::OnceLock<StdMutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::OnceLock::new();
+
+struct DbWriteLock {
+    lock_file: Option<std::fs::File>,
+    #[cfg(not(windows))]
+    key: Option<PathBuf>,
+}
+
+impl DbWriteLock {
+    fn acquire(db_path: &Path) -> Result<Self, sqlx::Error> {
+        if let Some(parent) = db_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(sqlx::Error::Io)?;
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let lock_path = PathBuf::from(format!("{}.writelock", db_path.display()));
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&lock_path)
+                .map_err(|e| {
+                    sqlx::Error::Io(std::io::Error::new(
+                        e.kind(),
+                        format!(
+                            "database '{}' is already owned by another PersistenceStore instance: {}",
+                            db_path.display(),
+                            e
+                        ),
+                    ))
+                })?;
+            Ok(Self {
+                lock_file: Some(file),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let abs = std::fs::canonicalize(db_path).unwrap_or_else(|_| db_path.to_path_buf());
+            let set = IN_PROCESS_DB_LOCKS.get_or_init(|| StdMutex::new(Default::default()));
+            let mut guard = set.lock().unwrap();
+            if guard.contains(&abs) {
+                return Err(sqlx::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    format!("database '{}' already owned in-process (POSIX flock stub)", db_path.display()),
+                )));
+            }
+            guard.insert(abs.clone());
+            Ok(Self {
+                lock_file: None,
+                key: Some(abs),
+            })
+        }
+    }
+
+    fn release(&mut self) {
+        self.lock_file.take();
+        #[cfg(not(windows))]
+        if let Some(k) = self.key.take() {
+            if let Some(set) = IN_PROCESS_DB_LOCKS.get() {
+                if let Ok(mut guard) = set.lock() {
+                    guard.remove(&k);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for DbWriteLock {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DomainEvent {
@@ -71,6 +150,12 @@ pub struct BackupManifest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotConversationsPage {
+    pub conversations: Vec<SnapshotConversation>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnapshotMessagesPage {
     pub messages: Vec<SnapshotMessage>,
     pub has_more: bool,
@@ -101,10 +186,13 @@ pub struct PersistenceStore {
     read_pool: SqlitePool,
     write_pool: SqlitePool,
     write_mutex: Arc<Mutex<()>>,
+    db_lock: Arc<StdMutex<DbWriteLock>>,
 }
 
 impl PersistenceStore {
     pub async fn open(db_path: &Path, read_connections: u32) -> Result<Self, sqlx::Error> {
+        let write_lock = DbWriteLock::acquire(db_path)?;
+
         let write_opts = SqliteConnectOptions::from_str(&format!("sqlite://{}", db_path.display()))?
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
@@ -131,6 +219,7 @@ impl PersistenceStore {
             read_pool,
             write_pool,
             write_mutex: Arc::new(Mutex::new(())),
+            db_lock: Arc::new(StdMutex::new(write_lock)),
         };
         store.init_schema().await?;
         Ok(store)
@@ -188,7 +277,7 @@ impl PersistenceStore {
         let _guard = self.write_mutex.lock().await;
         let mut tx = self.write_pool.begin().await?;
         sqlx::query(
-            "INSERT INTO messages (id, conversation_id, role, created_at_ms) VALUES (?, ?, 'agent', 999)",
+            "INSERT INTO messages (id, conversation_id, role, created_seq, created_at_ms) VALUES (?, ?, 'agent', 999, 999)",
         )
         .bind(message_id)
         .bind(conversation_id)
@@ -207,6 +296,9 @@ impl PersistenceStore {
     pub async fn close(&self) {
         self.read_pool.close().await;
         self.write_pool.close().await;
+        if let Ok(mut guard) = self.db_lock.lock() {
+            guard.release();
+        }
     }
 
     async fn init_schema(&self) -> Result<(), sqlx::Error> {
@@ -225,12 +317,14 @@ impl PersistenceStore {
             CREATE TABLE IF NOT EXISTS conversations (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
+                created_seq INTEGER NOT NULL DEFAULT 0,
                 created_at_ms INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS messages (
                 id TEXT PRIMARY KEY,
                 conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
                 role TEXT NOT NULL,
+                created_seq INTEGER NOT NULL DEFAULT 0,
                 created_at_ms INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS message_parts (
@@ -252,10 +346,13 @@ impl PersistenceStore {
                 created_at_ms INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS command_receipts (
-                command_id TEXT PRIMARY KEY,
+                host_id TEXT NOT NULL,
+                command_id TEXT NOT NULL,
+                payload_sha256 TEXT NOT NULL,
                 message_id TEXT NOT NULL,
                 host_seq INTEGER NOT NULL,
-                created_at_ms INTEGER NOT NULL
+                created_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (host_id, command_id)
             );
             CREATE TABLE IF NOT EXISTS artifacts (
                 sha256 TEXT PRIMARY KEY,
@@ -304,13 +401,33 @@ impl PersistenceStore {
         let _guard = self.write_mutex.lock().await;
         let mut tx = self.write_pool.begin().await?;
 
+        let payload_digest = sha256_bytes(
+            serde_json::json!({
+                "conversation_id": input.conversation_id,
+                "role": input.role,
+                "content_text": input.content_text,
+                "artifact_sha256": input.artifact_sha256,
+            })
+            .to_string()
+            .as_bytes(),
+        );
+
         if let Some(existing) = sqlx::query(
-            "SELECT command_id, message_id, host_seq FROM command_receipts WHERE command_id = ?",
+            "SELECT command_id, payload_sha256, message_id, host_seq FROM command_receipts WHERE host_id = ? AND command_id = ?",
         )
+        .bind(host_id)
         .bind(&input.command_id)
         .fetch_optional(&mut *tx)
         .await?
         {
+            let prev_digest: String = existing.get("payload_sha256");
+            if prev_digest != payload_digest {
+                tx.rollback().await?;
+                return Err(sqlx::Error::Protocol(format!(
+                    "command_id '{}' reused with different payload on host '{}'",
+                    input.command_id, host_id
+                )));
+            }
             let res = CommandResult {
                 command_id: existing.get("command_id"),
                 deduplicated: true,
@@ -326,19 +443,44 @@ impl PersistenceStore {
         let part_id = Uuid::now_v7().to_string();
         let event_id = Uuid::now_v7().to_string();
 
-        sqlx::query("INSERT OR IGNORE INTO conversations (id, title, created_at_ms) VALUES (?, ?, ?)")
-            .bind(&input.conversation_id)
-            .bind("Spike Conversation")
-            .bind(ts)
-            .execute(&mut *tx)
-            .await?;
+        let payload_json = serde_json::json!({
+            "conversation_id": input.conversation_id,
+            "message_id": msg_id,
+            "role": input.role,
+        })
+        .to_string();
+
+        let ev_res = sqlx::query(
+            "INSERT INTO events (event_id, host_id, event_type, correlation_id, causation_id, payload_json, created_at_ms) VALUES (?, ?, 'message.appended', ?, ?, ?, ?)",
+        )
+        .bind(&event_id)
+        .bind(host_id)
+        .bind(&input.correlation_id)
+        .bind(&input.causation_id)
+        .bind(&payload_json)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await?;
+
+        let host_seq = ev_res.last_insert_rowid();
 
         sqlx::query(
-            "INSERT INTO messages (id, conversation_id, role, created_at_ms) VALUES (?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO conversations (id, title, created_seq, created_at_ms) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&input.conversation_id)
+        .bind("Spike Conversation")
+        .bind(host_seq)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO messages (id, conversation_id, role, created_seq, created_at_ms) VALUES (?, ?, ?, ?, ?)",
         )
         .bind(&msg_id)
         .bind(&input.conversation_id)
         .bind(&input.role)
+        .bind(host_seq)
         .bind(ts)
         .execute(&mut *tx)
         .await?;
@@ -366,27 +508,6 @@ impl PersistenceStore {
         .execute(&mut *tx)
         .await?;
 
-        let payload_json = serde_json::json!({
-            "conversation_id": input.conversation_id,
-            "message_id": msg_id,
-            "role": input.role,
-        })
-        .to_string();
-
-        let ev_res = sqlx::query(
-            "INSERT INTO events (event_id, host_id, event_type, correlation_id, causation_id, payload_json, created_at_ms) VALUES (?, ?, 'message.appended', ?, ?, ?, ?)",
-        )
-        .bind(&event_id)
-        .bind(host_id)
-        .bind(&input.correlation_id)
-        .bind(&input.causation_id)
-        .bind(&payload_json)
-        .bind(ts)
-        .execute(&mut *tx)
-        .await?;
-
-        let host_seq = ev_res.last_insert_rowid();
-
         sqlx::query(
             r#"
             INSERT INTO host_state (host_id, latest_host_seq, pruned_through_seq)
@@ -401,9 +522,11 @@ impl PersistenceStore {
         .await?;
 
         sqlx::query(
-            "INSERT INTO command_receipts (command_id, message_id, host_seq, created_at_ms) VALUES (?, ?, ?, ?)",
+            "INSERT INTO command_receipts (host_id, command_id, payload_sha256, message_id, host_seq, created_at_ms) VALUES (?, ?, ?, ?, ?, ?)",
         )
+        .bind(host_id)
         .bind(&input.command_id)
+        .bind(&payload_digest)
         .bind(&msg_id)
         .bind(host_seq)
         .bind(ts)
@@ -446,9 +569,17 @@ impl PersistenceStore {
         let _guard = self.write_mutex.lock().await;
         let mut tx = self.write_pool.begin().await?;
 
+        let current_latest: i64 = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT latest_host_seq FROM host_state WHERE host_id = ?), 0)",
+        )
+        .bind(host_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let effective_through = through_seq.max(0).min(current_latest);
+
         let del = sqlx::query("DELETE FROM events WHERE host_id = ? AND host_seq <= ?")
             .bind(host_id)
-            .bind(through_seq)
+            .bind(effective_through)
             .execute(&mut *tx)
             .await?;
 
@@ -461,8 +592,8 @@ impl PersistenceStore {
             "#,
         )
         .bind(host_id)
-        .bind(through_seq)
-        .bind(through_seq)
+        .bind(current_latest)
+        .bind(effective_through)
         .execute(&mut *tx)
         .await?;
 
@@ -494,8 +625,9 @@ impl PersistenceStore {
 
         if pruned_through_seq > 0 && requested_after_seq < pruned_through_seq {
             let conv_rows = sqlx::query(
-                "SELECT id, title, created_at_ms FROM conversations ORDER BY created_at_ms ASC, id ASC LIMIT ?",
+                "SELECT id, title, created_at_ms FROM conversations WHERE created_seq <= ? ORDER BY created_at_ms ASC, id ASC LIMIT ?",
             )
+            .bind(latest_seq)
             .bind(limit + 1)
             .fetch_all(&mut *tx)
             .await?;
@@ -515,10 +647,12 @@ impl PersistenceStore {
                 SELECT m.id, m.conversation_id, m.role, m.created_at_ms, mp.text_content, mp.artifact_sha256
                 FROM messages m
                 LEFT JOIN message_parts mp ON mp.message_id = m.id AND mp.part_index = 0
+                WHERE m.created_seq <= ?
                 ORDER BY m.created_at_ms ASC, m.id ASC
                 LIMIT ?
                 "#,
             )
+            .bind(latest_seq)
             .bind(limit + 1)
             .fetch_all(&mut *tx)
             .await?;
@@ -584,8 +718,50 @@ impl PersistenceStore {
         })
     }
 
+    pub async fn fetch_snapshot_conversations_page(
+        &self,
+        snapshot_watermark_seq: i64,
+        after_created_at_ms: i64,
+        after_id: &str,
+        page_limit: i64,
+    ) -> Result<SnapshotConversationsPage, sqlx::Error> {
+        let limit = page_limit.clamp(1, 500);
+        let conv_rows = sqlx::query(
+            r#"
+            SELECT id, title, created_at_ms
+            FROM conversations
+            WHERE created_seq <= ?
+              AND (created_at_ms > ? OR (created_at_ms = ? AND id > ?))
+            ORDER BY created_at_ms ASC, id ASC
+            LIMIT ?
+            "#,
+        )
+        .bind(snapshot_watermark_seq)
+        .bind(after_created_at_ms)
+        .bind(after_created_at_ms)
+        .bind(after_id)
+        .bind(limit + 1)
+        .fetch_all(&self.read_pool)
+        .await?;
+        let has_more = (conv_rows.len() as i64) > limit;
+        let conversations = conv_rows
+            .into_iter()
+            .take(limit as usize)
+            .map(|r| SnapshotConversation {
+                id: r.get("id"),
+                title: r.get("title"),
+                created_at_ms: r.get("created_at_ms"),
+            })
+            .collect();
+        Ok(SnapshotConversationsPage {
+            conversations,
+            has_more,
+        })
+    }
+
     pub async fn fetch_snapshot_messages_page(
         &self,
+        snapshot_watermark_seq: i64,
         after_created_at_ms: i64,
         after_id: &str,
         page_limit: i64,
@@ -596,11 +772,13 @@ impl PersistenceStore {
             SELECT m.id, m.conversation_id, m.role, m.created_at_ms, mp.text_content, mp.artifact_sha256
             FROM messages m
             LEFT JOIN message_parts mp ON mp.message_id = m.id AND mp.part_index = 0
-            WHERE m.created_at_ms > ? OR (m.created_at_ms = ? AND m.id > ?)
+            WHERE m.created_seq <= ?
+              AND (m.created_at_ms > ? OR (m.created_at_ms = ? AND m.id > ?))
             ORDER BY m.created_at_ms ASC, m.id ASC
             LIMIT ?
             "#,
         )
+        .bind(snapshot_watermark_seq)
         .bind(after_created_at_ms)
         .bind(after_created_at_ms)
         .bind(after_id)
@@ -630,15 +808,61 @@ impl PersistenceStore {
         blobs_src_dir: Option<&Path>,
         blobs_dst_dir: Option<&Path>,
     ) -> Result<BackupManifest, Box<dyn std::error::Error>> {
-        if backup_db_path.exists() {
-            std::fs::remove_file(backup_db_path)?;
+        struct BackupStagingGuard {
+            armed: bool,
+            paths: Vec<PathBuf>,
         }
-        let escaped = backup_db_path.display().to_string().replace('\'', "''");
+        impl BackupStagingGuard {
+            fn new(staging_db: PathBuf) -> Self {
+                Self {
+                    armed: true,
+                    paths: vec![staging_db],
+                }
+            }
+            fn track(&mut self, p: PathBuf) {
+                self.paths.push(p);
+            }
+            fn disarm(&mut self) {
+                self.armed = false;
+            }
+        }
+        impl Drop for BackupStagingGuard {
+            fn drop(&mut self) {
+                if self.armed {
+                    for p in &self.paths {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+            }
+        }
+
+        if backup_db_path.exists() {
+            return Err(format!(
+                "backup aborted: destination '{}' already exists",
+                backup_db_path.display()
+            )
+            .into());
+        }
+        if let Some(parent) = backup_db_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+
+        let staging_db = PathBuf::from(format!(
+            "{}.staging.{}.{}",
+            backup_db_path.display(),
+            std::process::id(),
+            Uuid::now_v7()
+        ));
+        let mut guard = BackupStagingGuard::new(staging_db.clone());
+
+        let escaped = staging_db.display().to_string().replace('\'', "''");
         let sql = format!("VACUUM INTO '{}'", escaped);
         sqlx::query(&sql).execute(&self.read_pool).await?;
 
         let backup_opts =
-            SqliteConnectOptions::from_str(&format!("sqlite://{}", backup_db_path.display()))?
+            SqliteConnectOptions::from_str(&format!("sqlite://{}", staging_db.display()))?
                 .read_only(true)
                 .foreign_keys(true);
         let backup_pool = SqlitePoolOptions::new()
@@ -666,16 +890,7 @@ impl PersistenceStore {
                 .await?;
         backup_pool.close().await;
 
-        let cleanup_partial_backup = |copied_paths: &[std::path::PathBuf]| {
-            let _ = std::fs::remove_file(backup_db_path);
-            for p in copied_paths {
-                let _ = std::fs::remove_file(p);
-            }
-        };
-
-        let mut copied_paths = Vec::new();
         if !pinned_refs.is_empty() && (blobs_src_dir.is_none() || blobs_dst_dir.is_none()) {
-            cleanup_partial_backup(&copied_paths);
             return Err(format!(
                 "backup aborted: {} pinned artifact blob(s) exist but blob source/destination directory is missing",
                 pinned_refs.len()
@@ -688,35 +903,42 @@ impl PersistenceStore {
             std::fs::create_dir_all(dst_dir)?;
             for sha in &pinned_refs {
                 if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    cleanup_partial_backup(&copied_paths);
-                    return Err(format!("backup aborted: invalid pinned artifact sha256 '{}'", sha).into());
+                    return Err(
+                        format!("backup aborted: invalid pinned artifact sha256 '{}'", sha).into(),
+                    );
                 }
                 let src_blob = src_dir.join(sha);
                 if !src_blob.exists() {
-                    cleanup_partial_backup(&copied_paths);
-                    return Err(format!("backup aborted: missing pinned artifact blob {}", sha).into());
+                    return Err(
+                        format!("backup aborted: missing pinned artifact blob {}", sha).into(),
+                    );
                 }
                 let actual_sha = sha256_file(&src_blob)?;
                 if &actual_sha != sha {
-                    cleanup_partial_backup(&copied_paths);
                     return Err(format!("backup aborted: blob hash mismatch for {}", sha).into());
                 }
                 let dst_blob = dst_dir.join(sha);
+                guard.track(dst_blob.clone());
                 std::fs::copy(&src_blob, &dst_blob)?;
                 let copied_sha = sha256_file(&dst_blob)?;
                 if &copied_sha != sha {
-                    cleanup_partial_backup(&copied_paths);
-                    return Err(format!("backup aborted: copied blob verification failed for {}", sha).into());
+                    return Err(format!(
+                        "backup aborted: copied blob verification failed for {}",
+                        sha
+                    )
+                    .into());
                 }
-                copied_paths.push(dst_blob);
                 copied_blob_count += 1;
             }
             for entry in std::fs::read_dir(dst_dir)? {
                 let entry = entry?;
                 let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
                 if fname == "secrets" || fname.ends_with(".key") || fname.ends_with(".pem") {
-                    cleanup_partial_backup(&copied_paths);
-                    return Err(format!("backup aborted: disallowed secret file '{}' in destination", fname).into());
+                    return Err(format!(
+                        "backup aborted: disallowed secret file '{}' in destination",
+                        fname
+                    )
+                    .into());
                 }
             }
         }
@@ -728,13 +950,20 @@ impl PersistenceStore {
                 .map(|p| p.join("secrets") == sibling_in_backup)
                 .unwrap_or(false);
             if sibling_in_backup.exists() && !same_dir_as_src_secrets {
-                cleanup_partial_backup(&copied_paths);
                 return Err("backup aborted: secrets directory found in backup output root".into());
             }
         }
-        let secrets_excluded = true;
 
-        let db_sha256 = sha256_file(backup_db_path)?;
+        let db_sha256 = sha256_file(&staging_db)?;
+        if backup_db_path.exists() {
+            return Err("backup aborted: destination appeared concurrently".into());
+        }
+        std::fs::rename(&staging_db, backup_db_path)?;
+        guard.disarm();
+
+        let secrets_excluded = blobs_dst_dir
+            .map(|d| !d.join("secrets").exists())
+            .unwrap_or(true);
         Ok(BackupManifest {
             schema_version,
             host_id: host_id.to_string(),
@@ -754,9 +983,13 @@ impl PersistenceStore {
             return Ok(Vec::new());
         }
         if trimmed.chars().count() < 3 {
-            let pat = format!("%{}%", trimmed);
+            let escaped = trimmed
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pat = format!("%{}%", escaped);
             return sqlx::query_scalar(
-                "SELECT doc_id FROM search_docs WHERE content LIKE ? ORDER BY doc_id ASC",
+                "SELECT doc_id FROM search_docs WHERE content LIKE ? ESCAPE '\\' ORDER BY doc_id ASC",
             )
             .bind(pat)
             .fetch_all(&self.read_pool)

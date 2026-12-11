@@ -1,9 +1,9 @@
 {
-    "pid":  35016,
-    "process_start_time_100ns":  134414280036146452,
-    "runtime_instance_id":  "01a262d4-3334-756b-823f-3a70a221eb39",
-    "ipc_addr":  "127.0.0.1:54128",
+    "pid":  32224,
+    "process_start_time_100ns":  134414298134290738,
+    "runtime_instance_id":  "01a262ef-d0cf-76c6-814f-32e015fd4dfe",
+    "ipc_addr":  "127.0.0.1:64718",
     "auth_token_present":  true,
-    "started_at_epoch_ms":  1796954403639,
+    "started_at_epoch_ms":  1796956213459,
     "acl_summary":  "\u003cLOCK_FILE\u003e \u003cREDACTED_DOMAIN\u003e\\\u003cREDACTED_USER\u003e:(F)\r\n\r\nSuccessfully processed 1 files; Failed processing 0 files"
 }

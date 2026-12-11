@@ -1,6 +1,6 @@
 {
   "generated_from_logs": true,
-  "os": "win32 x64",
+  "os": "win32 x64 (probed host)",
   "clis": {
     "claude": {
       "version": "2.1.341 (Claude Code)",
@@ -31,6 +31,7 @@
       },
       "file": {
         "status": "supported",
+        "note": "Read hello.txt without token disclosed in prompt (`num_turns >= 2`); tool-output payload not separately echoed in `--output-format json` result",
         "evidence": "raw/claude/05-file.log"
       },
       "mcp": {
@@ -92,6 +93,7 @@
       },
       "file": {
         "status": "supported",
+        "note": "Verified command_execution stdout read SKIFF_SP03_FILE_TOKEN_9481 directly from hello.txt",
         "evidence": "raw/codex/05-file.log"
       },
       "mcp": {
@@ -125,7 +127,7 @@
       }
     },
     "agy": {
-      "version": "1.5.27 (recorded pre-probe in wave0-env; agy logs omit version)",
+      "version": "unlogged in SP-03 raw logs (see wave0-env/raw/agy-cli-check.log)",
       "auth": {
         "status": "supported",
         "evidence": "raw/agy/01-auth-usage.log"
@@ -135,7 +137,7 @@
         "evidence": "raw/agy/02-headless.log"
       },
       "stream": {
-        "status": "supported",
+        "status": "error",
         "evidence": "raw/agy/03-stream.log"
       },
       "pty": {
@@ -154,6 +156,7 @@
       },
       "file": {
         "status": "supported",
+        "note": "Returned hello.txt token cleanly without token disclosed in prompt (`--output-format json` result omits tool-call transcript)",
         "evidence": "raw/agy/05-file.log"
       },
       "mcp": {

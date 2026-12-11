@@ -168,7 +168,7 @@ async function probeClaude() {
   };
 
   // file
-  const flArgs = ["-p", "Read hello.txt in the current directory and output ONLY the SKIFF_SP03_FILE_TOKEN_9481 token.", "--output-format", "json", "--allowedTools", "Read", "--permission-mode", "dontAsk", "--no-session-persistence"];
+  const flArgs = ["-p", "Read hello.txt in the current directory and output ONLY the exact single-line token stored inside it.", "--output-format", "json", "--allowedTools", "Read", "--permission-mode", "dontAsk", "--no-session-persistence"];
   const fl = await runProc("claude", flArgs);
   saveRaw("claude", "05-file", formatCmd("claude", flArgs), fl);
   caps.file = {
@@ -353,17 +353,18 @@ async function probeCodex() {
     } catch {}
   }
   let res2 = { exitCode: -1, stdout: "", stderr: "no thread_id", elapsedMs: 0, timedOut: false, signal: null };
+  const res2Args = threadId ? ["exec", "resume", threadId, "--json", "What exact token did I ask you to remember? Output only the token."] : ["exec", "resume", "<missing>", "--json"];
   if (threadId) {
-    res2 = await runCodex(["exec", "resume", threadId, "--json", "What exact token did I ask you to remember? Output only the token."]);
+    res2 = await runCodex(res2Args);
   }
-  saveRaw("codex", "04-resume", `codex exec resume ${threadId ?? "<missing>"} --json`, res2, `step1_exit=${res1.exitCode} thread_id_present=${Boolean(threadId)}`);
+  saveRaw("codex", "04-resume", formatCmd("codex", res2Args), res2, `step1_exit=${res1.exitCode} thread_id_present=${Boolean(threadId)}`);
   caps.resume = {
     status: res2.exitCode === 0 && res2.stdout.includes("SKIFF_NONCE_8420") ? "supported" : "error",
     note: `thread_id=${Boolean(threadId)}, recalled=${res2.stdout.includes("SKIFF_NONCE_8420")}`,
   };
 
   // file
-  const flArgs = ["exec", "--ephemeral", "-s", "read-only", "--json", "Read hello.txt in the current directory and output ONLY the SKIFF_SP03_FILE_TOKEN_9481 token."];
+  const flArgs = ["exec", "--ephemeral", "-s", "read-only", "--json", "Read hello.txt in the current directory and output ONLY the exact single-line token stored inside it."];
   const fl = await runCodex(flArgs);
   saveRaw("codex", "05-file", formatCmd("codex", flArgs), fl);
   caps.file = {
@@ -372,8 +373,9 @@ async function probeCodex() {
   };
 
   // image
-  const img = await runCodex(["exec", "--ephemeral", "-s", "read-only", "-i", "sample.png", "--json", "State ONLY the exact text written inside the attached image."]);
-  saveRaw("codex", "06-image", "codex exec --ephemeral -s read-only -i sample.png --json", img);
+  const imgArgs = ["exec", "--ephemeral", "-s", "read-only", "-i", "sample.png", "--json", "State ONLY the exact text written inside the attached image."];
+  const img = await runCodex(imgArgs);
+  saveRaw("codex", "06-image", formatCmd("codex", imgArgs), img);
   caps.image = {
     status: img.exitCode === 0 && img.stdout.includes("SKIFF42") ? "supported" : "error",
     note: `recognized_SKIFF42=${img.stdout.includes("SKIFF42")}`,
@@ -390,8 +392,9 @@ async function probeCodex() {
   };
 
   // approval
-  const app = await runCodex(["exec", "--ephemeral", "-s", "read-only", "-c", 'approval_policy="never"', "--json", "Reply with APPROVAL_POLICY_OK without running commands."]);
-  saveRaw("codex", "08-approval", 'codex exec -c approval_policy="never" --json', app);
+  const appArgs = ["exec", "--ephemeral", "-s", "read-only", "-c", 'approval_policy="never"', "--json", "Reply with APPROVAL_POLICY_OK without running commands."];
+  const app = await runCodex(appArgs);
+  saveRaw("codex", "08-approval", formatCmd("codex", appArgs), app);
   caps.approval = {
     status: app.exitCode === 0 ? "supported" : "error",
     note: "Supports approval_policy config (`on-request`/`never`) and interactive `--approve-for-me`",
@@ -515,7 +518,7 @@ async function probeAgy() {
   };
 
   // file
-  const flArgs = ["-p", "Read hello.txt in the current directory and output ONLY the SKIFF_SP03_FILE_TOKEN_9481 token.", "--output-format", "json", "--mode", "auto"];
+  const flArgs = ["-p", "Read hello.txt in the current directory and output ONLY the exact single-line token stored inside it.", "--output-format", "json", "--mode", "auto"];
   const fl = await runProc(AGY_EXE, flArgs);
   saveRaw("agy", "05-file", formatCmd("agy.exe", flArgs), fl);
   caps.file = {

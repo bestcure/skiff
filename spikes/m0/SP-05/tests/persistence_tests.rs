@@ -276,7 +276,7 @@ async fn concurrent_online_backup_real_blob_restore_full_prune_and_pagination() 
                     command_id: format!("cmd-init-{}", i),
                     correlation_id: "c".to_string(),
                     causation_id: "c".to_string(),
-                    conversation_id: "conv-1".to_string(),
+                    conversation_id: format!("conv-{:02}", ((i - 1) / 2) + 1),
                     role: "user".to_string(),
                     content_text: format!("msg {}", i),
                     artifact_sha256: if i == 1 { Some(blob_sha.clone()) } else { None },
@@ -299,7 +299,7 @@ async fn concurrent_online_backup_real_blob_restore_full_prune_and_pagination() 
                         command_id: format!("cmd-bg-{}", i),
                         correlation_id: "c".to_string(),
                         causation_id: "c".to_string(),
-                        conversation_id: "conv-1".to_string(),
+                        conversation_id: format!("conv-{:02}", ((i - 1) / 2) + 1),
                         role: "agent".to_string(),
                         content_text: format!("bg {}", i),
                         artifact_sha256: None,
@@ -355,15 +355,15 @@ async fn concurrent_online_backup_real_blob_restore_full_prune_and_pagination() 
     }
     assert_eq!(fetched.len(), 30);
 
-    // Full 100% prune -> events table empty, SnapshotRequired returns full state snapshot
-    store.prune_events_through("host-test", 30).await.unwrap();
+    // Full 100% prune (even with through_seq=1000 > latest_seq=30, CLD-012 clamps to 30)
+    store.prune_events_through("host-test", 1000).await.unwrap();
     let remaining_events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
         .fetch_one(store.read_pool())
         .await
         .unwrap();
     assert_eq!(remaining_events, 0);
 
-    // 1) Bounded SnapshotRequired first page (limit = 7 < 30 messages) + keyset pagination
+    // 1) Bounded SnapshotRequired first page (limit = 7 across 15 conversations & 30 messages) + mid-pagination writes (CDX-005)
     match store.resync_from_cursor("host-test", 5, 7).await.unwrap() {
         ResyncResult::SnapshotRequired {
             reason,
@@ -378,16 +378,72 @@ async fn concurrent_online_backup_real_blob_restore_full_prune_and_pagination() 
             assert_eq!(reason, "cursor_pruned");
             assert_eq!(pruned_through_seq, 30);
             assert_eq!(snapshot_watermark_seq, 30);
-            assert_eq!(conversations.len(), 1);
-            assert!(!conversations_has_more);
+            assert_eq!(conversations.len(), 7);
+            assert!(conversations_has_more);
             assert_eq!(messages.len(), 7);
             assert!(messages_has_more);
 
+            // Inject 2 new conversations and 5 new messages (seq 31..35) AFTER snapshot watermark 30
+            for extra_i in 31..=35 {
+                store
+                    .append_message_atomic(
+                        "host-test",
+                        &AppendMessageInput {
+                            command_id: format!("cmd-post-{}", extra_i),
+                            correlation_id: "c".to_string(),
+                            causation_id: "c".to_string(),
+                            conversation_id: if extra_i <= 33 {
+                                "conv-post-1".to_string()
+                            } else {
+                                "conv-post-2".to_string()
+                            },
+                            role: "user".to_string(),
+                            content_text: format!("post watermark {}", extra_i),
+                            artifact_sha256: None,
+                        },
+                        None,
+                        false,
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            // Paginate remaining conversations pinned at snapshot_watermark_seq = 30
+            let mut conv_ids: Vec<String> = conversations.iter().map(|c| c.id.clone()).collect();
+            let mut last_conv = conversations.last().unwrap().clone();
+            loop {
+                let page = store
+                    .fetch_snapshot_conversations_page(
+                        snapshot_watermark_seq,
+                        last_conv.created_at_ms,
+                        &last_conv.id,
+                        7,
+                    )
+                    .await
+                    .unwrap();
+                assert!(page.conversations.len() <= 7);
+                if let Some(lc) = page.conversations.last() {
+                    last_conv = lc.clone();
+                }
+                conv_ids.extend(page.conversations.into_iter().map(|c| c.id));
+                if !page.has_more {
+                    break;
+                }
+            }
+            assert_eq!(conv_ids.len(), 15, "snapshot must recover all 15 pre-watermark conversations");
+            assert!(!conv_ids.iter().any(|id| id.starts_with("conv-post-")));
+
+            // Paginate remaining messages pinned at snapshot_watermark_seq = 30
             let mut total_ids: Vec<String> = messages.iter().map(|m| m.id.clone()).collect();
             let mut last = messages.last().unwrap().clone();
             loop {
                 let page = store
-                    .fetch_snapshot_messages_page(last.created_at_ms, &last.id, 7)
+                    .fetch_snapshot_messages_page(
+                        snapshot_watermark_seq,
+                        last.created_at_ms,
+                        &last.id,
+                        7,
+                    )
                     .await
                     .unwrap();
                 assert!(page.messages.len() <= 7);
@@ -399,28 +455,19 @@ async fn concurrent_online_backup_real_blob_restore_full_prune_and_pagination() 
                     break;
                 }
             }
-            assert_eq!(total_ids.len(), 30);
-        }
-        other => panic!("expected SnapshotRequired after 100% prune, got {:?}", other),
-    }
+            assert_eq!(total_ids.len(), 30, "snapshot must recover exact 30 pre-watermark messages");
 
-    // 2) Full single-page SnapshotRequired when page_limit = 50 >= 30 messages
-    match store.resync_from_cursor("host-test", 5, 50).await.unwrap() {
-        ResyncResult::SnapshotRequired {
-            reason,
-            pruned_through_seq,
-            snapshot_watermark_seq,
-            conversations,
-            messages,
-            messages_has_more,
-            ..
-        } => {
-            assert_eq!(reason, "cursor_pruned");
-            assert_eq!(pruned_through_seq, 30);
-            assert_eq!(snapshot_watermark_seq, 30);
-            assert_eq!(conversations.len(), 1);
-            assert_eq!(messages.len(), 30);
-            assert!(!messages_has_more);
+            // Catch up on post-watermark events (seq 31..35) cleanly via DeltaEvents
+            match store.resync_from_cursor("host-test", snapshot_watermark_seq, 50).await.unwrap() {
+                ResyncResult::DeltaEvents { events, has_more, latest_seq, .. } => {
+                    assert!(!has_more);
+                    assert_eq!(latest_seq, 35);
+                    assert_eq!(events.len(), 5);
+                    assert_eq!(events.first().unwrap().host_seq, 31);
+                    assert_eq!(events.last().unwrap().host_seq, 35);
+                }
+                other => panic!("expected DeltaEvents after watermark catchup, got {:?}", other),
+            }
         }
         other => panic!("expected SnapshotRequired after 100% prune, got {:?}", other),
     }
@@ -491,4 +538,116 @@ async fn backup_fails_when_pinned_blob_is_missing() {
     assert!(!backup_path.exists(), "partial backup DB must be deleted on hash mismatch");
     assert!(!blobs_dst.join(&missing_sha).exists());
     assert!(!blobs_dst.join("secrets").exists());
+
+    // Case D: I/O failure during blob dst dir creation cleans up staging DB (CDX-019)
+    let file_as_dst_dir = backup_root.join("not_a_dir");
+    std::fs::write(&file_as_dst_dir, b"blocking-file").unwrap();
+    let err_io = store
+        .online_backup_with_blobs("host-missing", &backup_path, Some(&blobs_src), Some(&file_as_dst_dir))
+        .await
+        .expect_err("backup must fail cleanly on I/O error");
+    assert!(!err_io.to_string().is_empty());
+    let leftover_staging: Vec<_> = std::fs::read_dir(&backup_root)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".staging."))
+        .collect();
+    assert!(leftover_staging.is_empty(), "staging DB must be removed on I/O error");
+
+    // Case E: Existing target DB must never be silently clobbered (CLD-013)
+    std::fs::write(&backup_path, b"EXISTING_PROTECTED_DB").unwrap();
+    let err_exists = store
+        .online_backup_with_blobs("host-missing", &backup_path, Some(&blobs_src), Some(&blobs_dst))
+        .await
+        .expect_err("backup must refuse to overwrite existing destination file");
+    assert!(err_exists.to_string().contains("already exists"));
+    assert_eq!(std::fs::read(&backup_path).unwrap(), b"EXISTING_PROTECTED_DB");
+}
+
+#[tokio::test]
+async fn second_open_on_same_db_is_rejected_and_unlocked_after_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("owned.db");
+
+    let store1 = PersistenceStore::open(&db_path, 2).await.unwrap();
+    let second = PersistenceStore::open(&db_path, 2).await;
+    assert!(second.is_err(), "second concurrent open on same DB must fail");
+
+    store1.close().await;
+    let store2 = PersistenceStore::open(&db_path, 2).await.unwrap();
+    store2.close().await;
+}
+
+#[tokio::test]
+async fn short_query_like_escaping_and_host_scoped_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("hybrid_scope.db");
+    let store = PersistenceStore::open(&db_path, 2).await.unwrap();
+
+    store
+        .seed_search_docs_batch(&[
+            ("m-1".to_string(), "normal alpha beta".to_string()),
+            ("m-2".to_string(), "100% exact_match check".to_string()),
+        ])
+        .await
+        .unwrap();
+
+    assert_eq!(store.search_messages_hybrid("%").await.unwrap(), vec![2]);
+    assert_eq!(store.search_messages_hybrid("_").await.unwrap(), vec![2]);
+
+    // Same command_id on different hosts is independent; same host with mismatched payload fails
+    let r_a = store
+        .append_message_atomic(
+            "host-a",
+            &AppendMessageInput {
+                command_id: "shared-cmd".to_string(),
+                correlation_id: "c1".to_string(),
+                causation_id: "c1".to_string(),
+                conversation_id: "conv-a".to_string(),
+                role: "user".to_string(),
+                content_text: "payload A".to_string(),
+                artifact_sha256: None,
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let r_b = store
+        .append_message_atomic(
+            "host-b",
+            &AppendMessageInput {
+                command_id: "shared-cmd".to_string(),
+                correlation_id: "c2".to_string(),
+                causation_id: "c2".to_string(),
+                conversation_id: "conv-b".to_string(),
+                role: "user".to_string(),
+                content_text: "payload B".to_string(),
+                artifact_sha256: None,
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!r_a.deduplicated && !r_b.deduplicated);
+    assert_ne!(r_a.message_id, r_b.message_id);
+
+    let conflict = store
+        .append_message_atomic(
+            "host-a",
+            &AppendMessageInput {
+                command_id: "shared-cmd".to_string(),
+                correlation_id: "c1".to_string(),
+                causation_id: "c1".to_string(),
+                conversation_id: "conv-a".to_string(),
+                role: "user".to_string(),
+                content_text: "DIFFERENT PAYLOAD".to_string(),
+                artifact_sha256: None,
+            },
+            None,
+            false,
+        )
+        .await;
+    assert!(conflict.is_err(), "reusing command_id on same host with different payload must fail");
 }

@@ -151,3 +151,65 @@ fn debug_output_redacts_auth_token() {
     assert!(rec_dbg.contains("<REDACTED>"));
     assert!(status_dbg.contains("<REDACTED>"));
 }
+
+#[test]
+fn write_file_with_user_only_dacl_rejects_preexisting_file() {
+    use sp01_independent_runtime::write_file_with_user_only_dacl;
+
+    let path = temp_lock_path("preexisting_secret_reject.tmp");
+    let _ = std::fs::remove_file(&path);
+    std::fs::write(&path, b"PREEXISTING_CONTENT").unwrap();
+
+    let err = write_file_with_user_only_dacl(&path, b"NEW_SECRET_BYTES")
+        .expect_err("CREATE_NEW must reject pre-existing file rather than inheriting old ACL");
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&path).unwrap(), b"PREEXISTING_CONTENT");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[cfg(windows)]
+#[test]
+fn detached_launcher_closes_caller_stdout_pipe_while_daemon_runs() {
+    use std::process::{Command, Stdio};
+
+    let lock_path = temp_lock_path("detached_pipe_eof_test.lock.json");
+    let _ = std::fs::remove_file(&lock_path);
+    let _ = std::fs::remove_file(format!("{}.exclusivelock", lock_path.display()));
+
+    let runtime_bin = env!("CARGO_BIN_EXE_runtime");
+    let client_bin = env!("CARGO_BIN_EXE_client");
+
+    let output = Command::new(runtime_bin)
+        .args([
+            "--detached",
+            "--lock-file",
+            &lock_path.display().to_string(),
+            "--worker-interval-ms",
+            "200",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn detached runtime with piped stdio");
+
+    // wait_with_output() blocks until BOTH stdout and stderr pipe EOF; reaching here proves daemon did NOT inherit caller pipes.
+    assert!(
+        output.status.success(),
+        "detached launcher failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout_str = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout_str.contains("\"event\":\"STARTED_DETACHED\""),
+        "expected STARTED_DETACHED JSON, got {}",
+        stdout_str
+    );
+
+    // Daemon must still be alive; clean shutdown via client verifies independent survival & cleans up cleanly.
+    let client_status = Command::new(client_bin)
+        .args(["--lock-file", &lock_path.display().to_string(), "--shutdown"])
+        .status()
+        .expect("shutdown detached runtime");
+    assert!(client_status.success(), "client --shutdown must succeed against surviving daemon");
+}

@@ -7,7 +7,7 @@ At line:7 char:9
     + CategoryInfo          : NotSpecified: (   Compiling sp...pikes\m0\SP-01):String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.69s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.76s
      Running unittests src\lib.rs (spikes\m0\SP-01\target\debug\build\sp01-independent-runtime/a9bf61f262e32826\out\sp0
 1_independent_runtime-a9bf61f262e32826.exe)
 
@@ -32,15 +32,35 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running tests\identity_tests.rs (spikes\m0\SP-01\target\debug\build\sp01-independent-runtime/a81f45e5d0ff6d6d\out\
 identity_tests-a81f45e5d0ff6d6d.exe)
 
-running 6 tests
+running 8 tests
 test debug_output_redacts_auth_token ... ok
 test exclusive_lock_prevents_concurrent_owners ... ok
-test event_log_remains_strictly_monotonic_past_capacity_and_flags_truncation ... ok
+test write_file_with_user_only_dacl_rejects_preexisting_file ... ok
 test lock_file_has_user_only_dacl ... ok
+test event_log_remains_strictly_monotonic_past_capacity_and_flags_truncation ... ok
 test detects_dead_pid ... ok
 test detects_live_self_and_pid_reuse_mismatch ... ok
+HEALTH pid=36288 start=134414298010200953 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35 ticks=14 retained=15 earliest=1 latest=15
+EVENT seq=1 kind=runtime.started tick=0 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=2 kind=worker.heartbeat tick=1 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=3 kind=worker.heartbeat tick=2 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=4 kind=worker.heartbeat tick=3 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=5 kind=worker.heartbeat tick=4 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=6 kind=worker.heartbeat tick=5 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=7 kind=worker.heartbeat tick=6 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=8 kind=worker.heartbeat tick=7 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=9 kind=worker.heartbeat tick=8 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=10 kind=worker.heartbeat tick=9 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=11 kind=worker.heartbeat tick=10 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=12 kind=worker.heartbeat tick=11 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=13 kind=worker.heartbeat tick=12 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=14 kind=worker.heartbeat tick=13 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+EVENT seq=15 kind=worker.heartbeat tick=14 instance_id=01a262ef-a060-75cf-af42-68c2dd9d2d35
+LAST_SEQ=15
+SHUTDOWN status=200 body={"instance_id":"01a262ef-a060-75cf-af42-68c2dd9d2d35","status":"shutting_down"}
+test detached_launcher_closes_caller_stdout_pipe_while_daemon_runs ... ok
 
-test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.10s
 
    Doc-tests sp01_independent_runtime
 

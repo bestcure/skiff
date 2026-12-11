@@ -264,7 +264,7 @@ pub fn write_file_with_user_only_dacl(path: &Path, bytes: &[u8]) -> io::Result<(
     };
     use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
+        CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
     };
 
     let sddl = current_user_only_sddl()?;
@@ -293,7 +293,7 @@ pub fn write_file_with_user_only_dacl(path: &Path, bytes: &[u8]) -> io::Result<(
             FILE_GENERIC_WRITE,
             0,
             &mut sa,
-            CREATE_ALWAYS,
+            CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL,
             std::ptr::null_mut(),
         );
@@ -425,7 +425,7 @@ pub fn read_file_sddl(path: &Path) -> io::Result<String> {
 #[cfg(not(windows))]
 pub fn write_file_with_user_only_dacl(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let mut file = File::create(path)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(path);
@@ -526,7 +526,12 @@ pub fn write_lock_atomic(lock_path: &Path, record: &RuntimeLockRecord) -> io::Re
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp_path = PathBuf::from(format!("{}.tmp.{}", lock_path.display(), std::process::id()));
+    let tmp_path = PathBuf::from(format!(
+        "{}.tmp.{}.{}",
+        lock_path.display(),
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
     let json = serde_json::to_string_pretty(record)
         .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
     write_file_with_user_only_dacl(&tmp_path, json.as_bytes())?;

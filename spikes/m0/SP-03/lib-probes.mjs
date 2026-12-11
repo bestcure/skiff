@@ -83,6 +83,8 @@ export function createBoundedBuffer(maxBytes = MAX_CAPTURE_BYTES) {
 
 export function parseLogContent(rawContent, relPath) {
   const content = String(rawContent).replace(/\r\n/g, "\n");
+  const cmdMatch = content.match(/^COMMAND:\s*(.*)$/m);
+  const command = cmdMatch ? cmdMatch[1] : "";
   const headerMatch = content.match(
     /EXIT_CODE:\s*(-?\d+)\s*\|\s*SIGNAL:\s*(\S+)\s*\|\s*TIMED_OUT:\s*(true|false)\s*\|\s*ELAPSED_MS:\s*(\d+)/
   );
@@ -104,6 +106,7 @@ export function parseLogContent(rawContent, relPath) {
 
   return {
     path: relPath,
+    command,
     validHeader: Boolean(headerMatch) && hasStdoutSection,
     exitCode,
     signal,
@@ -114,6 +117,33 @@ export function parseLogContent(rawContent, relPath) {
     stderr,
     full: content,
   };
+}
+
+export function parseStrictJsonObjects(stdout) {
+  const trimmed = String(stdout ?? "").trim();
+  if (!trimmed) return { ok: false, objects: [] };
+  try {
+    const whole = JSON.parse(trimmed);
+    if (whole && typeof whole === "object" && !Array.isArray(whole)) {
+      return { ok: true, objects: [whole] };
+    }
+    return { ok: false, objects: [] };
+  } catch {}
+  const out = [];
+  for (const line of trimmed.split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      const obj = JSON.parse(t);
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+        return { ok: false, objects: [] };
+      }
+      out.push(obj);
+    } catch {
+      return { ok: false, objects: [] };
+    }
+  }
+  return { ok: out.length > 0, objects: out };
 }
 
 export function parseLogFile(rawDir, cli, name) {
@@ -127,5 +157,7 @@ export function isCliErrorOrTimeout(log) {
   if (log.exitCode !== 0) return true;
   if (/"status"\s*:\s*"ERROR"/i.test(log.stdout)) return true;
   if (/"finished_reason"\s*:\s*"print_timeout"/i.test(log.stdout)) return true;
+  if (/"is_error"\s*:\s*true/i.test(log.stdout)) return true;
+  if (/"subtype"\s*:\s*"error_[^"]*"/i.test(log.stdout)) return true;
   return false;
 }

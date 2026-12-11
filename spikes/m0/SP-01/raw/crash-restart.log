@@ -3,15 +3,16 @@ Corrupt lock launch exit=3 err=FAIL_CLOSED: lock inspect error (refusing to dele
 === TEST 4: PID REUSE / STALE LOCK PROTECTION ===
 Launch over forged PID-reused lock exit=0
 Stderr: 
-Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:54144","pid":25648,"process_start_time_100ns":134414280083783449,"runtime_instance_id":"01a262d4-45d0-7764-9e1b-a5685183d54f"}
-Recovered PID=25648 instance_id=01a262d4-45d0-7764-9e1b-a5685183d54f (shell PID=34204 untouched)
+Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:62183","pid":33096,"process_start_time_100ns":134414298209650273,"runtime_instance_id":"01a262ef-ee41-73e7-8938-567ecc627f3f"}
+Recovered PID=33096 instance_id=01a262ef-ee41-73e7-8938-567ecc627f3f (shell PID=37444 untouched)
 === TEST 5: FORCED CRASH & CLEAN RESTART ===
-taskkill /F /PID 25648 exit=0 out=SUCCESS: The process with PID 25648 has been terminated.
+taskkill /F /PID 33096 exit=0 out=SUCCESS: The process with PID 33096 has been terminated.
 Restart after crash exit=0
 Stderr: 
-Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:54145","pid":30328,"process_start_time_100ns":134414280092397253,"runtime_instance_id":"01a262d4-4930-73a9-8f92-fbb507a27e37"}
-Final cleanup shutdown exit=0 out=HEALTH pid=30328 start=134414280092397253 instance_id=01a262d4-4930-73a9-8f92-fbb507a27e37 ticks=1 retained=2 earliest=1 latest=2
-EVENT seq=1 kind=runtime.started tick=0 instance_id=01a262d4-4930-73a9-8f92-fbb507a27e37
-EVENT seq=2 kind=worker.heartbeat tick=1 instance_id=01a262d4-4930-73a9-8f92-fbb507a27e37
-LAST_SEQ=2
-SHUTDOWN status=200 body={"instance_id":"01a262d4-4930-73a9-8f92-fbb507a27e37","status":"shutting_down"}
+Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:62184","pid":6892,"process_start_time_100ns":134414298218035792,"runtime_instance_id":"01a262ef-f183-7655-8852-905f3e647770"}
+Final cleanup shutdown exit=0 out=HEALTH pid=6892 start=134414298218035792 instance_id=01a262ef-f183-7655-8852-905f3e647770 ticks=2 retained=3 earliest=1 latest=3
+EVENT seq=1 kind=runtime.started tick=0 instance_id=01a262ef-f183-7655-8852-905f3e647770
+EVENT seq=2 kind=worker.heartbeat tick=1 instance_id=01a262ef-f183-7655-8852-905f3e647770
+EVENT seq=3 kind=worker.heartbeat tick=2 instance_id=01a262ef-f183-7655-8852-905f3e647770
+LAST_SEQ=3
+SHUTDOWN status=200 body={"instance_id":"01a262ef-f183-7655-8852-905f3e647770","status":"shutting_down"}

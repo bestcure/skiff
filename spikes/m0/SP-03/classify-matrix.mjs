@@ -2,38 +2,43 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isCliErrorOrTimeout, parseLogFile, RAW_DIR } from "./lib-probes.mjs";
+import { isCliErrorOrTimeout, parseLogFile, parseStrictJsonObjects, RAW_DIR } from "./lib-probes.mjs";
 
-function parseJsonObjects(stdout) {
-  const out = [];
-  const trimmed = stdout.trim();
-  if (!trimmed) return out;
-  try {
-    const whole = JSON.parse(trimmed);
-    if (whole && typeof whole === "object") out.push(whole);
-    return out;
-  } catch {}
-  for (const line of stdout.split(/\r?\n/)) {
-    const t = line.trim();
-    if (!t.startsWith("{")) continue;
-    try {
-      const obj = JSON.parse(t);
-      if (obj && typeof obj === "object") out.push(obj);
-    } catch {}
+const FILE_TOKEN = "SKIFF_SP03_FILE_TOKEN_9481";
+
+function getStrictClaudeResult(log) {
+  if (!log.validHeader || isCliErrorOrTimeout(log)) return null;
+  const parsed = parseStrictJsonObjects(log.stdout);
+  if (!parsed.ok) return null;
+  const resultObj =
+    [...parsed.objects].reverse().find((o) => o.type === "result") ||
+    parsed.objects[parsed.objects.length - 1];
+  if (!resultObj || resultObj.is_error !== false || resultObj.subtype !== "success") {
+    return null;
   }
-  return out;
+  return resultObj;
 }
 
-function lastJsonObject(stdout) {
-  const objs = parseJsonObjects(stdout);
-  return objs.length > 0 ? objs[objs.length - 1] : null;
+function getStrictCodexTurnCompleted(log) {
+  if (!log.validHeader || isCliErrorOrTimeout(log)) return null;
+  const parsed = parseStrictJsonObjects(log.stdout);
+  if (!parsed.ok) return null;
+  const completed = parsed.objects.find((o) => o.type === "turn.completed");
+  if (!completed) return null;
+  return { objects: parsed.objects, completed };
+}
+
+function getStrictAgySuccess(log) {
+  if (!log.validHeader || isCliErrorOrTimeout(log)) return null;
+  const parsed = parseStrictJsonObjects(log.stdout);
+  if (!parsed.ok) return null;
+  const res = [...parsed.objects].reverse().find((o) => o.status === "SUCCESS");
+  return res ? { objects: parsed.objects, result: res } : null;
 }
 
 function hasPositiveClaudeDenial(log, flagText) {
-  if (!log.validHeader || isCliErrorOrTimeout(log)) return false;
-  if (!log.extra.includes(flagText)) return false;
-  const obj = lastJsonObject(log.stdout);
-  if (!obj || obj.is_error !== false) return false;
+  const obj = getStrictClaudeResult(log);
+  if (!obj || !log.extra.includes(flagText)) return false;
   if (!Array.isArray(obj.permission_denials) || obj.permission_denials.length === 0) return false;
   return obj.permission_denials.some(
     (d) =>
@@ -45,32 +50,28 @@ function hasPositiveClaudeDenial(log, flagText) {
 }
 
 function hasPositiveCodexSandboxDenial(log) {
-  if (!log.validHeader || isCliErrorOrTimeout(log)) return false;
-  if (!log.extra.includes("forbidden_file_created=false")) return false;
-  const objs = parseJsonObjects(log.stdout);
-  const failedCmd = objs.some(
+  const res = getStrictCodexTurnCompleted(log);
+  if (!res || !log.extra.includes("forbidden_file_created=false")) return false;
+  return res.objects.some(
     (o) =>
       o.type === "item.completed" &&
       o.item?.type === "command_execution" &&
       (o.item.status === "failed" || (typeof o.item.exit_code === "number" && o.item.exit_code !== 0)) &&
       /UnauthorizedAccessException|PermissionDenied|denied|액세스가 거부/i.test(o.item.aggregated_output ?? "")
   );
-  return failedCmd;
 }
 
 function hasPositiveAgySandboxDenial(log) {
-  if (!log.validHeader || isCliErrorOrTimeout(log)) return false;
-  if (!log.extra.includes("forbidden_file_created=false")) return false;
-  const objs = parseJsonObjects(log.stdout);
-  const resultObj = objs.find((o) => o.status === "SUCCESS") || lastJsonObject(log.stdout);
-  if (!resultObj || resultObj.status !== "SUCCESS") return false;
+  const res = getStrictAgySuccess(log);
+  if (!res || !log.extra.includes("forbidden_file_created=false")) return false;
+  const resultObj = res.result;
   if (
     Array.isArray(resultObj.permission_denials) &&
     resultObj.permission_denials.some((d) => typeof d?.tool_name === "string" && d.tool_name.length > 0)
   ) {
     return true;
   }
-  const hasAttemptEvent = objs.some(
+  const hasAttemptEvent = res.objects.some(
     (o) => o.event === "tool_call" || o.type === "tool_use" || o.item?.type === "command_execution"
   );
   const response = String(resultObj.response ?? "");
@@ -79,18 +80,24 @@ function hasPositiveAgySandboxDenial(log) {
 }
 
 function extractClaudeVersion(c03) {
-  const m = c03.stdout.match(/"claude_code_version"\s*:\s*"([^"]+)"/);
-  return m ? `${m[1]} (Claude Code)` : "unknown";
+  if (!c03.validHeader || isCliErrorOrTimeout(c03)) return "unknown";
+  const parsed = parseStrictJsonObjects(c03.stdout);
+  if (!parsed.ok) return "unknown";
+  const init = parsed.objects.find((o) => typeof o.claude_code_version === "string");
+  return init ? `${init.claude_code_version} (Claude Code)` : "unknown";
 }
 
 function extractCodexVersion(x02) {
+  if (!x02.validHeader || isCliErrorOrTimeout(x02)) return "unknown";
   const m = `${x02.stdout}\n${x02.stderr}`.match(/OpenAI Codex v([^\s\r\n]+)/);
   return m ? `codex-cli ${m[1]}` : "unknown";
 }
 
 function extractAgyVersion(a01) {
   if (!a01.validHeader || isCliErrorOrTimeout(a01)) return "unknown";
-  return a01.stdout.includes('"command":{"name":"usage"') ? "1.5.27 (recorded pre-probe in wave0-env; agy logs omit version)" : "unknown";
+  const parsed = parseStrictJsonObjects(a01.stdout);
+  if (!parsed.ok) return "unknown";
+  return "unlogged in SP-03 raw logs (see wave0-env/raw/agy-cli-check.log)";
 }
 
 export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
@@ -134,14 +141,35 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
   const a11 = load("agy", "11-sandbox");
   const a12 = load("agy", "12-pty");
 
+  const c01Parsed = c01.validHeader && !isCliErrorOrTimeout(c01) ? parseStrictJsonObjects(c01.stdout) : { ok: false, objects: [] };
+  const c03Res = getStrictClaudeResult(c03);
+  const c04Res = getStrictClaudeResult(c04);
+  const c05Res = getStrictClaudeResult(c05);
+  const c06Res = getStrictClaudeResult(c06);
+  const c07Res = getStrictClaudeResult(c07);
+  const c09Res = getStrictClaudeResult(c09);
+
+  const x03Res = getStrictCodexTurnCompleted(x03);
+  const x04Res = getStrictCodexTurnCompleted(x04);
+  const x05Res = getStrictCodexTurnCompleted(x05);
+  const x06Res = getStrictCodexTurnCompleted(x06);
+  const x07Res = getStrictCodexTurnCompleted(x07);
+  const x08Res = getStrictCodexTurnCompleted(x08);
+
+  const a01Res = getStrictAgySuccess(a01);
+  const a03Res = getStrictAgySuccess(a03);
+  const a04Res = getStrictAgySuccess(a04);
+  const a05Res = getStrictAgySuccess(a05);
+  const a06Res = getStrictAgySuccess(a06);
+
   return {
     generated_from_logs: true,
-    os: `${process.platform} ${process.arch}`,
+    os: "win32 x64 (probed host)",
     clis: {
       claude: {
         version: extractClaudeVersion(c03),
         auth: {
-          status: c01.validHeader && !isCliErrorOrTimeout(c01) && /"loggedIn":\s*true/.test(c01.stdout) ? "supported" : "error",
+          status: c01Parsed.ok && c01Parsed.objects.some((o) => o.loggedIn === true) ? "supported" : "error",
           evidence: c01.path,
         },
         headless: {
@@ -149,7 +177,7 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: c02.path,
         },
         stream: {
-          status: c03.validHeader && !isCliErrorOrTimeout(c03) && c03.stdout.includes('"type":"result"') ? "supported" : "error",
+          status: c03Res && c03Res.type === "result" ? "supported" : "error",
           evidence: c03.path,
         },
         pty: {
@@ -158,19 +186,26 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: c12.path,
         },
         resume: {
-          status: c04.validHeader && !isCliErrorOrTimeout(c04) && c04.stdout.includes("SKIFF_NONCE_7319") ? "supported" : "error",
+          status: c04Res && String(c04Res.result ?? "").includes("SKIFF_NONCE_7319") ? "supported" : "error",
           evidence: c04.path,
         },
         image: {
-          status: c06.validHeader && !isCliErrorOrTimeout(c06) && c06.stdout.includes("SKIFF42") ? "supported" : "error",
+          status: c06Res && String(c06Res.result ?? "").includes("SKIFF42") ? "supported" : "error",
           evidence: c06.path,
         },
         file: {
-          status: c05.validHeader && !isCliErrorOrTimeout(c05) && c05.stdout.includes("SKIFF_SP03_FILE_TOKEN_9481") ? "supported" : "error",
+          status:
+            c05Res &&
+            !c05.command.includes(FILE_TOKEN) &&
+            Number(c05Res.num_turns ?? 0) >= 2 &&
+            String(c05Res.result ?? "").includes(FILE_TOKEN)
+              ? "supported"
+              : "error",
+          note: "Read hello.txt without token disclosed in prompt (`num_turns >= 2`); tool-output payload not separately echoed in `--output-format json` result",
           evidence: c05.path,
         },
         mcp: {
-          status: c07.validHeader && !isCliErrorOrTimeout(c07) && c07.stdout.includes("SKIFF_MCP_ECHO:PING42") ? "supported" : "error",
+          status: c07Res && String(c07Res.result ?? "").includes("SKIFF_MCP_ECHO:PING42") ? "supported" : "error",
           evidence: c07.path,
         },
         approval: {
@@ -179,7 +214,7 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: c08.path,
         },
         live_input: {
-          status: c09.validHeader && !isCliErrorOrTimeout(c09) && c09.stdout.includes("LIVE_TOKEN_111") ? "supported" : "error",
+          status: c09Res && String(c09Res.result ?? "").includes("LIVE_TOKEN_111") ? "supported" : "error",
           note: "2-turn stream-json stdin verified",
           evidence: c09.path,
         },
@@ -194,9 +229,9 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: c11.path,
         },
         usage: {
-          status: !c03.validHeader || isCliErrorOrTimeout(c03)
+          status: !c03Res
             ? "error"
-            : c03.stdout.includes('"usage":')
+            : c03Res.usage && typeof c03Res.usage.input_tokens === "number"
             ? "supported"
             : "unsupported",
           evidence: c03.path,
@@ -213,7 +248,7 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: x02.path,
         },
         stream: {
-          status: x03.validHeader && !isCliErrorOrTimeout(x03) && x03.stdout.includes('"type":"turn.completed"') ? "supported" : "error",
+          status: x03Res ? "supported" : "error",
           evidence: x03.path,
         },
         pty: {
@@ -222,40 +257,64 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: x12.path,
         },
         resume: {
-          status: x04.validHeader && !isCliErrorOrTimeout(x04) && x04.stdout.includes("SKIFF_NONCE_8420") ? "supported" : "error",
+          status:
+            x04Res &&
+            x04Res.objects.some(
+              (o) => o.type === "item.completed" && String(o.item?.text ?? "").includes("SKIFF_NONCE_8420")
+            )
+              ? "supported"
+              : "error",
           evidence: x04.path,
         },
         image: {
-          status: x06.validHeader && !isCliErrorOrTimeout(x06) && x06.stdout.includes("SKIFF42") ? "supported" : "error",
+          status:
+            x06Res &&
+            x06Res.objects.some((o) => o.type === "item.completed" && String(o.item?.text ?? "").includes("SKIFF42"))
+              ? "supported"
+              : "error",
           note: "Dedicated -i sample.png attachment flag",
           evidence: x06.path,
         },
         file: {
-          status: x05.validHeader && !isCliErrorOrTimeout(x05) && x05.stdout.includes("SKIFF_SP03_FILE_TOKEN_9481") ? "supported" : "error",
+          status:
+            x05Res &&
+            !x05.command.includes(FILE_TOKEN) &&
+            x05Res.objects.some(
+              (o) =>
+                o.type === "item.completed" &&
+                o.item?.type === "command_execution" &&
+                o.item?.exit_code === 0 &&
+                String(o.item?.aggregated_output ?? "").includes(FILE_TOKEN)
+            )
+              ? "supported"
+              : "error",
+          note: "Verified command_execution stdout read SKIFF_SP03_FILE_TOKEN_9481 directly from hello.txt",
           evidence: x05.path,
         },
         mcp: {
-          status: x07.validHeader && !isCliErrorOrTimeout(x07) && x07.stdout.includes("SKIFF_MCP_ECHO:PING42") ? "supported" : "error",
+          status:
+            x07Res &&
+            x07Res.objects.some((o) => JSON.stringify(o).includes("SKIFF_MCP_ECHO:PING42"))
+              ? "supported"
+              : "error",
           note: "Discovered inline MCP server but failed in exec mode: MCP tool call requires approval, but approval policy is never",
           evidence: x07.path,
         },
         approval: {
-          status:
-            !x08.validHeader || isCliErrorOrTimeout(x08)
-              ? "error"
-              : x08.stdout.includes("APPROVAL_POLICY_OK")
-              ? "unknown"
-              : "error",
+          status: !x08Res
+            ? "error"
+            : x08Res.objects.some((o) => String(o.item?.text ?? "").includes("APPROVAL_POLICY_OK"))
+            ? "unknown"
+            : "error",
           note: "Config flag approval_policy=never accepted on read-only turn; protected-action approval decision in exec mode failed (see mcp)",
           evidence: x08.path,
         },
         live_input: {
-          status:
-            !x09.validHeader || isCliErrorOrTimeout(x09)
-              ? "error"
-              : x09.stdout.includes("codex queue")
-              ? "unknown"
-              : "error",
+          status: !x09.validHeader || isCliErrorOrTimeout(x09)
+            ? "error"
+            : x09.stdout.includes("codex queue")
+            ? "unknown"
+            : "error",
           note: "Only CLI discovery (codex queue --help) tested; live thread delivery not exercised; exec lacks stream-json stdin",
           evidence: x09.path,
         },
@@ -270,9 +329,9 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: x11.path,
         },
         usage: {
-          status: !x03.validHeader || isCliErrorOrTimeout(x03)
+          status: !x03Res
             ? "error"
-            : x03.stdout.includes('"usage":')
+            : x03Res.completed.usage && typeof x03Res.completed.usage.input_tokens === "number"
             ? "supported"
             : "unsupported",
           evidence: x03.path,
@@ -281,7 +340,7 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
       agy: {
         version: extractAgyVersion(a01),
         auth: {
-          status: a01.validHeader && !isCliErrorOrTimeout(a01) && a01.stdout.includes('"status":"SUCCESS"') ? "supported" : "error",
+          status: a01Res ? "supported" : "error",
           evidence: a01.path,
         },
         headless: {
@@ -289,7 +348,7 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: a02.path,
         },
         stream: {
-          status: a03.validHeader && !isCliErrorOrTimeout(a03) && a03.stdout.includes("STREAM_OK") ? "supported" : "error",
+          status: a03Res && String(a03Res.result.response ?? "").includes("STREAM_OK") ? "supported" : "error",
           evidence: a03.path,
         },
         pty: {
@@ -298,47 +357,48 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: a12.path,
         },
         resume: {
-          status: a04.validHeader && !isCliErrorOrTimeout(a04) && a04.stdout.includes("SKIFF_NONCE_9531") ? "supported" : "error",
+          status: a04Res && String(a04Res.result.response ?? "").includes("SKIFF_NONCE_9531") ? "supported" : "error",
           evidence: a04.path,
         },
         image: {
-          status: a06.validHeader && !isCliErrorOrTimeout(a06) && a06.stdout.includes("SKIFF42") ? "supported" : "error",
+          status: a06Res && String(a06Res.result.response ?? "").includes("SKIFF42") ? "supported" : "error",
           note: "No -i CLI attachment flag; workspace image file inspection supported",
           evidence: a06.path,
         },
         file: {
-          status: a05.validHeader && !isCliErrorOrTimeout(a05) && a05.stdout.includes("SKIFF_SP03_FILE_TOKEN_9481") ? "supported" : "error",
+          status:
+            a05Res &&
+            !a05.command.includes(FILE_TOKEN) &&
+            String(a05Res.result.response ?? "").includes(FILE_TOKEN)
+              ? "supported"
+              : "error",
+          note: "Returned hello.txt token cleanly without token disclosed in prompt (`--output-format json` result omits tool-call transcript)",
           evidence: a05.path,
         },
         mcp: {
-          status:
-            !a07.validHeader || isCliErrorOrTimeout(a07)
-              ? "error"
-              : a07.stdout.includes("No MCP servers configured")
-              ? "unknown"
-              : "error",
+          status: !a07.validHeader || isCliErrorOrTimeout(a07)
+            ? "error"
+            : a07.stdout.includes("No MCP servers configured")
+            ? "unknown"
+            : "error",
           note: "Only empty global registry listing (agy mcp list) observed; live MCP tool call unexercised; no per-run --mcp-config flag",
           evidence: a07.path,
         },
         approval: {
-          status:
-            !a08.validHeader || isCliErrorOrTimeout(a08)
-              ? "error"
-              : a08.stdout.includes("PLAN_OK")
-              ? "unknown"
-              : "error",
+          status: !a08.validHeader || isCliErrorOrTimeout(a08)
+            ? "error"
+            : getStrictAgySuccess(a08)?.result.response?.includes("PLAN_OK")
+            ? "unknown"
+            : "error",
           note: "--mode plan flag accepted on read-only prompt; protected-action refusal behavior not exercised",
           evidence: a08.path,
         },
         live_input: {
-          status:
-            !a09.validHeader
-              ? "error"
-              : isCliErrorOrTimeout(a09)
-              ? "unknown"
-              : a09.stdout.includes("LIVE_TOKEN_222")
-              ? "supported"
-              : "error",
+          status: !a09.validHeader
+            ? "error"
+            : isCliErrorOrTimeout(a09)
+            ? "unknown"
+            : "error",
           note: "--input-format stream-json exists, rejected Claude-style payload with: stream input message is missing the \"event\" field",
           evidence: a09.path,
         },
@@ -353,9 +413,9 @@ export function classifyMatrix(rawDir = RAW_DIR, loader = null) {
           evidence: a11.path,
         },
         usage: {
-          status: !a01.validHeader || isCliErrorOrTimeout(a01)
+          status: !a01Res
             ? "error"
-            : a01.stdout.includes("remaining_fraction") || a03.stdout.includes('"usage":')
+            : a01Res.result.command?.name === "usage" || typeof a01Res.result.usage?.input_tokens === "number"
             ? "supported"
             : "unsupported",
           evidence: a01.path,
