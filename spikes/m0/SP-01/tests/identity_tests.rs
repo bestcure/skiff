@@ -133,3 +133,21 @@ fn event_log_remains_strictly_monotonic_past_capacity_and_flags_truncation() {
     assert_eq!(tail_page.events.len(), 5);
     assert_eq!(tail_page.events.last().unwrap().seq, 11_000);
 }
+
+#[test]
+fn debug_output_redacts_auth_token() {
+    let rec = RuntimeLockRecord {
+        pid: 1234,
+        process_start_time_100ns: 999,
+        runtime_instance_id: "01900000-0000-7000-8000-000000000099".to_string(),
+        ipc_addr: "127.0.0.1:45099".to_string(),
+        auth_token: "super-secret-bearer-token-do-not-print".to_string(),
+        started_at_epoch_ms: 42,
+    };
+    let rec_dbg = format!("{:?}", rec);
+    let status_dbg = format!("{:?}", LockStatus::LiveMatch(rec.clone()));
+    assert!(!rec_dbg.contains(&rec.auth_token), "Debug must redact auth_token: {}", rec_dbg);
+    assert!(!status_dbg.contains(&rec.auth_token), "LockStatus Debug must redact auth_token");
+    assert!(rec_dbg.contains("<REDACTED>"));
+    assert!(status_dbg.contains("<REDACTED>"));
+}

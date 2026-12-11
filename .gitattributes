@@ -1,0 +1,23 @@
+# Explicit LF normalization for M0 spikes, docs, and orchestration artifacts
+# Do NOT add a catch-all * rule so SKIFF_FINAL_DESIGN/ remains untouched.
+spikes/**/*.rs text eol=lf
+spikes/**/*.toml text eol=lf
+spikes/**/*.mjs text eol=lf
+spikes/**/*.js text eol=lf
+spikes/**/*.ts text eol=lf
+spikes/**/*.tsx text eol=lf
+spikes/**/*.json text eol=lf
+spikes/**/*.md text eol=lf
+spikes/**/*.log text eol=lf
+spikes/**/*.csv text eol=lf
+spikes/**/*.html text eol=lf
+spikes/**/*.css text eol=lf
+spikes/**/*.yaml text eol=lf
+spikes/**/*.yml text eol=lf
+spikes/**/Cargo.lock text eol=lf
+spikes/**/.gitignore text eol=lf
+docs/**/*.md text eol=lf
+.orchestration/**/*.md text eol=lf
+.orchestration/**/*.json text eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf

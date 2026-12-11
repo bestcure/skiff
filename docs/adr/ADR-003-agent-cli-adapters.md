@@ -1,11 +1,11 @@
 # ADR-003: Agent CLI Adapter Capabilities & Per-CLI Constraints (Proposed)
 
 - **Status**: Proposed (Pending M0 SP-04/SP-08, Codex Review, Claude Code Independent Verification, and User Approval)
-- **Milestone**: M0 (SP-03, Round 1 Rework)
+- **Milestone**: M0 (SP-03, Round 2 Rework)
 - **Candidate Approach**: Multi-adapter CLI runtime (Headless Structured Stream primary, ConPTY Interactive fallback, fail-closed Capability Matrix)
 
 ## Context
-Skiff must orchestrate existing authenticated CLIs (Claude Code, Codex CLI, AGY CLI) without API keys or credential copying, accurately tracking per-CLI support (`supported`, `unsupported`, `unknown`, `error`) from verifiable behavioral evidence rather than help-flag discovery alone.
+Skiff must orchestrate existing authenticated CLIs (Claude Code, Codex CLI, AGY CLI) without API keys or credential copying, accurately tracking per-CLI support (`supported`, `unsupported`, `unknown`, `error`) from verifiable behavioral evidence (including positive denial telemetry for sandbox/approval gates and CRLF/LF-normalized parsing on Windows) rather than help-flag discovery or absence-of-side-effect alone.
 
 ## Proposed Decision
 1. Model each CLI behind a normalized **Adapter Capability Matrix** driven by deterministic fail-closed evidence:

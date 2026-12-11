@@ -3,15 +3,15 @@ Corrupt lock launch exit=3 err=FAIL_CLOSED: lock inspect error (refusing to dele
 === TEST 4: PID REUSE / STALE LOCK PROTECTION ===
 Launch over forged PID-reused lock exit=0
 Stderr: 
-Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:55073","pid":29816,"process_start_time_100ns":134414256670647858,"runtime_instance_id":"01a262b0-8c0f-70f7-b581-04c70bd10a1c"}
-Recovered PID=29816 instance_id=01a262b0-8c0f-70f7-b581-04c70bd10a1c (shell PID=19804 untouched)
+Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:54144","pid":25648,"process_start_time_100ns":134414280083783449,"runtime_instance_id":"01a262d4-45d0-7764-9e1b-a5685183d54f"}
+Recovered PID=25648 instance_id=01a262d4-45d0-7764-9e1b-a5685183d54f (shell PID=34204 untouched)
 === TEST 5: FORCED CRASH & CLEAN RESTART ===
-taskkill /F /PID 29816 exit=0 out=SUCCESS: The process with PID 29816 has been terminated.
+taskkill /F /PID 25648 exit=0 out=SUCCESS: The process with PID 25648 has been terminated.
 Restart after crash exit=0
 Stderr: 
-Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:55078","pid":13584,"process_start_time_100ns":134414256678434051,"runtime_instance_id":"01a262b0-8f16-7149-a619-9c3ba6d61a08"}
-Final cleanup shutdown exit=0 out=HEALTH pid=13584 start=134414256678434051 instance_id=01a262b0-8f16-7149-a619-9c3ba6d61a08 ticks=1 retained=2 earliest=1 latest=2
-EVENT seq=1 kind=runtime.started tick=0 instance_id=01a262b0-8f16-7149-a619-9c3ba6d61a08
-EVENT seq=2 kind=worker.heartbeat tick=1 instance_id=01a262b0-8f16-7149-a619-9c3ba6d61a08
+Stdout: {"event":"STARTED_DETACHED","ipc_addr":"127.0.0.1:54145","pid":30328,"process_start_time_100ns":134414280092397253,"runtime_instance_id":"01a262d4-4930-73a9-8f92-fbb507a27e37"}
+Final cleanup shutdown exit=0 out=HEALTH pid=30328 start=134414280092397253 instance_id=01a262d4-4930-73a9-8f92-fbb507a27e37 ticks=1 retained=2 earliest=1 latest=2
+EVENT seq=1 kind=runtime.started tick=0 instance_id=01a262d4-4930-73a9-8f92-fbb507a27e37
+EVENT seq=2 kind=worker.heartbeat tick=1 instance_id=01a262d4-4930-73a9-8f92-fbb507a27e37
 LAST_SEQ=2
-SHUTDOWN status=200 body={"instance_id":"01a262b0-8f16-7149-a619-9c3ba6d61a08","status":"shutting_down"}
+SHUTDOWN status=200 body={"instance_id":"01a262d4-4930-73a9-8f92-fbb507a27e37","status":"shutting_down"}

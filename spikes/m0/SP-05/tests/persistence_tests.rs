@@ -10,10 +10,7 @@ async fn wal_foreign_keys_and_true_concurrent_writers_and_readers() {
     let db_path = dir.path().join("wal_conc.db");
     let store = PersistenceStore::open(&db_path, 8).await.unwrap();
 
-    let jm: String = sqlx::query_scalar("PRAGMA journal_mode")
-        .fetch_one(store.write_pool())
-        .await
-        .unwrap();
+    let jm = store.journal_mode().await.unwrap();
     assert_eq!(jm.to_lowercase(), "wal");
 
     let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
@@ -366,6 +363,48 @@ async fn concurrent_online_backup_real_blob_restore_full_prune_and_pagination() 
         .unwrap();
     assert_eq!(remaining_events, 0);
 
+    // 1) Bounded SnapshotRequired first page (limit = 7 < 30 messages) + keyset pagination
+    match store.resync_from_cursor("host-test", 5, 7).await.unwrap() {
+        ResyncResult::SnapshotRequired {
+            reason,
+            pruned_through_seq,
+            snapshot_watermark_seq,
+            conversations,
+            conversations_has_more,
+            messages,
+            messages_has_more,
+            ..
+        } => {
+            assert_eq!(reason, "cursor_pruned");
+            assert_eq!(pruned_through_seq, 30);
+            assert_eq!(snapshot_watermark_seq, 30);
+            assert_eq!(conversations.len(), 1);
+            assert!(!conversations_has_more);
+            assert_eq!(messages.len(), 7);
+            assert!(messages_has_more);
+
+            let mut total_ids: Vec<String> = messages.iter().map(|m| m.id.clone()).collect();
+            let mut last = messages.last().unwrap().clone();
+            loop {
+                let page = store
+                    .fetch_snapshot_messages_page(last.created_at_ms, &last.id, 7)
+                    .await
+                    .unwrap();
+                assert!(page.messages.len() <= 7);
+                if let Some(l) = page.messages.last() {
+                    last = l.clone();
+                }
+                total_ids.extend(page.messages.into_iter().map(|m| m.id));
+                if !page.has_more {
+                    break;
+                }
+            }
+            assert_eq!(total_ids.len(), 30);
+        }
+        other => panic!("expected SnapshotRequired after 100% prune, got {:?}", other),
+    }
+
+    // 2) Full single-page SnapshotRequired when page_limit = 50 >= 30 messages
     match store.resync_from_cursor("host-test", 5, 50).await.unwrap() {
         ResyncResult::SnapshotRequired {
             reason,
@@ -373,6 +412,7 @@ async fn concurrent_online_backup_real_blob_restore_full_prune_and_pagination() 
             snapshot_watermark_seq,
             conversations,
             messages,
+            messages_has_more,
             ..
         } => {
             assert_eq!(reason, "cursor_pruned");
@@ -380,7 +420,75 @@ async fn concurrent_online_backup_real_blob_restore_full_prune_and_pagination() 
             assert_eq!(snapshot_watermark_seq, 30);
             assert_eq!(conversations.len(), 1);
             assert_eq!(messages.len(), 30);
+            assert!(!messages_has_more);
         }
         other => panic!("expected SnapshotRequired after 100% prune, got {:?}", other),
     }
+}
+
+#[tokio::test]
+async fn backup_fails_when_pinned_blob_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("missing_blob.db");
+    let backup_root = dir.path().join("backup_out");
+    std::fs::create_dir_all(&backup_root).unwrap();
+    let backup_path = backup_root.join("backup.db");
+    let blobs_src = dir.path().join("blobs_src");
+    let blobs_dst = backup_root.join("blobs");
+    std::fs::create_dir_all(&blobs_src).unwrap();
+
+    // Put a decoy secret inside blobs_src/secrets to verify it is never copied and never allowed
+    let inside_secrets = blobs_src.join("secrets");
+    std::fs::create_dir_all(&inside_secrets).unwrap();
+    std::fs::write(inside_secrets.join("api.key"), b"DO_NOT_COPY").unwrap();
+
+    let missing_bytes = b"not-present-on-disk";
+    let missing_sha = sha256_bytes(missing_bytes);
+    // Intentionally do NOT write missing_sha into blobs_src
+
+    let store = PersistenceStore::open(&db_path, 2).await.unwrap();
+    store
+        .append_message_atomic(
+            "host-missing",
+            &AppendMessageInput {
+                command_id: "cmd-missing-1".to_string(),
+                correlation_id: "c".to_string(),
+                causation_id: "c".to_string(),
+                conversation_id: "conv-m".to_string(),
+                role: "user".to_string(),
+                content_text: "pinned missing blob".to_string(),
+                artifact_sha256: Some(missing_sha.clone()),
+            },
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+    // Case A: pinned blob directory provided, but blob file missing on disk -> must fail & remove partial DB
+    let err_missing = store
+        .online_backup_with_blobs("host-missing", &backup_path, Some(&blobs_src), Some(&blobs_dst))
+        .await
+        .expect_err("backup must fail when referenced blob file is missing");
+    assert!(err_missing.to_string().contains("missing pinned artifact blob"));
+    assert!(!backup_path.exists(), "partial backup DB must be deleted on failure");
+
+    // Case B: blobs_src_dir is None while pinned refs exist -> must also fail closed & remove partial DB
+    let err_none = store
+        .online_backup_with_blobs("host-missing", &backup_path, None, None)
+        .await
+        .expect_err("backup must fail when blob dirs are omitted with pinned refs");
+    assert!(err_none.to_string().contains("blob source/destination directory is missing"));
+    assert!(!backup_path.exists(), "partial backup DB must be deleted on omitted-dir failure");
+
+    // Case C: write wrong bytes (hash mismatch) -> must fail & clean up DB and partial destination blob
+    std::fs::write(blobs_src.join(&missing_sha), b"corrupted-bytes").unwrap();
+    let err_hash = store
+        .online_backup_with_blobs("host-missing", &backup_path, Some(&blobs_src), Some(&blobs_dst))
+        .await
+        .expect_err("backup must fail on blob hash mismatch");
+    assert!(err_hash.to_string().contains("blob hash mismatch"));
+    assert!(!backup_path.exists(), "partial backup DB must be deleted on hash mismatch");
+    assert!(!blobs_dst.join(&missing_sha).exists());
+    assert!(!blobs_dst.join("secrets").exists());
 }

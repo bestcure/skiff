@@ -71,6 +71,12 @@ pub struct BackupManifest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotMessagesPage {
+    pub messages: Vec<SnapshotMessage>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ResyncResult {
     DeltaEvents {
         from_seq: i64,
@@ -84,7 +90,9 @@ pub enum ResyncResult {
         pruned_through_seq: i64,
         snapshot_watermark_seq: i64,
         conversations: Vec<SnapshotConversation>,
+        conversations_has_more: bool,
         messages: Vec<SnapshotMessage>,
+        messages_has_more: bool,
     },
 }
 
@@ -132,8 +140,68 @@ impl PersistenceStore {
         &self.read_pool
     }
 
-    pub fn write_pool(&self) -> &SqlitePool {
-        &self.write_pool
+    pub async fn journal_mode(&self) -> Result<String, sqlx::Error> {
+        sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&self.read_pool)
+            .await
+    }
+
+    /// Encapsulated batch seeder for SP-05 FTS5 benchmark fixture.
+    /// Acquires `write_mutex` so no caller can bypass single-writer serialization.
+    pub async fn seed_search_docs_batch(
+        &self,
+        docs: &[(String, String)],
+    ) -> Result<(), sqlx::Error> {
+        let _guard = self.write_mutex.lock().await;
+        let mut tx = self.write_pool.begin().await?;
+        for (msg_id, text) in docs {
+            let res = sqlx::query("INSERT INTO search_docs (message_id, content) VALUES (?, ?)")
+                .bind(msg_id)
+                .bind(text)
+                .execute(&mut *tx)
+                .await?;
+            let doc_id = res.last_insert_rowid();
+            sqlx::query("INSERT INTO search_fts_unicode61 (rowid, content) VALUES (?, ?)")
+                .bind(doc_id)
+                .bind(text)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("INSERT INTO search_fts_trigram (rowid, content) VALUES (?, ?)")
+                .bind(doc_id)
+                .bind(text)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Controlled crash-injection harness helper for `SP-05 --crash-probe`:
+    /// opens a serialized transaction, writes uncommitted rows, and immediately aborts.
+    pub async fn crash_probe_uncommitted_abort(
+        &self,
+        host_id: &str,
+        conversation_id: &str,
+        message_id: &str,
+        event_id: &str,
+    ) -> Result<(), sqlx::Error> {
+        let _guard = self.write_mutex.lock().await;
+        let mut tx = self.write_pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO messages (id, conversation_id, role, created_at_ms) VALUES (?, ?, 'agent', 999)",
+        )
+        .bind(message_id)
+        .bind(conversation_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO events (event_id, host_id, event_type, correlation_id, causation_id, payload_json, created_at_ms) VALUES (?, ?, 'message.appended', 'c', 'c', '{}', 999)",
+        )
+        .bind(event_id)
+        .bind(host_id)
+        .execute(&mut *tx)
+        .await?;
+        std::process::abort();
     }
 
     pub async fn close(&self) {
@@ -426,12 +494,15 @@ impl PersistenceStore {
 
         if pruned_through_seq > 0 && requested_after_seq < pruned_through_seq {
             let conv_rows = sqlx::query(
-                "SELECT id, title, created_at_ms FROM conversations ORDER BY created_at_ms ASC, id ASC",
+                "SELECT id, title, created_at_ms FROM conversations ORDER BY created_at_ms ASC, id ASC LIMIT ?",
             )
+            .bind(limit + 1)
             .fetch_all(&mut *tx)
             .await?;
+            let conversations_has_more = (conv_rows.len() as i64) > limit;
             let conversations = conv_rows
                 .into_iter()
+                .take(limit as usize)
                 .map(|r| SnapshotConversation {
                     id: r.get("id"),
                     title: r.get("title"),
@@ -445,12 +516,16 @@ impl PersistenceStore {
                 FROM messages m
                 LEFT JOIN message_parts mp ON mp.message_id = m.id AND mp.part_index = 0
                 ORDER BY m.created_at_ms ASC, m.id ASC
+                LIMIT ?
                 "#,
             )
+            .bind(limit + 1)
             .fetch_all(&mut *tx)
             .await?;
+            let messages_has_more = (msg_rows.len() as i64) > limit;
             let messages = msg_rows
                 .into_iter()
+                .take(limit as usize)
                 .map(|r| SnapshotMessage {
                     id: r.get("id"),
                     conversation_id: r.get("conversation_id"),
@@ -468,7 +543,9 @@ impl PersistenceStore {
                 pruned_through_seq,
                 snapshot_watermark_seq: latest_seq,
                 conversations,
+                conversations_has_more,
                 messages,
+                messages_has_more,
             });
         }
 
@@ -505,6 +582,45 @@ impl PersistenceStore {
             has_more,
             events,
         })
+    }
+
+    pub async fn fetch_snapshot_messages_page(
+        &self,
+        after_created_at_ms: i64,
+        after_id: &str,
+        page_limit: i64,
+    ) -> Result<SnapshotMessagesPage, sqlx::Error> {
+        let limit = page_limit.clamp(1, 500);
+        let msg_rows = sqlx::query(
+            r#"
+            SELECT m.id, m.conversation_id, m.role, m.created_at_ms, mp.text_content, mp.artifact_sha256
+            FROM messages m
+            LEFT JOIN message_parts mp ON mp.message_id = m.id AND mp.part_index = 0
+            WHERE m.created_at_ms > ? OR (m.created_at_ms = ? AND m.id > ?)
+            ORDER BY m.created_at_ms ASC, m.id ASC
+            LIMIT ?
+            "#,
+        )
+        .bind(after_created_at_ms)
+        .bind(after_created_at_ms)
+        .bind(after_id)
+        .bind(limit + 1)
+        .fetch_all(&self.read_pool)
+        .await?;
+        let has_more = (msg_rows.len() as i64) > limit;
+        let messages = msg_rows
+            .into_iter()
+            .take(limit as usize)
+            .map(|r| SnapshotMessage {
+                id: r.get("id"),
+                conversation_id: r.get("conversation_id"),
+                role: r.get("role"),
+                text_content: r.get("text_content"),
+                artifact_sha256: r.get("artifact_sha256"),
+                created_at_ms: r.get("created_at_ms"),
+            })
+            .collect();
+        Ok(SnapshotMessagesPage { messages, has_more })
     }
 
     pub async fn online_backup_with_blobs(
@@ -550,21 +666,73 @@ impl PersistenceStore {
                 .await?;
         backup_pool.close().await;
 
+        let cleanup_partial_backup = |copied_paths: &[std::path::PathBuf]| {
+            let _ = std::fs::remove_file(backup_db_path);
+            for p in copied_paths {
+                let _ = std::fs::remove_file(p);
+            }
+        };
+
+        let mut copied_paths = Vec::new();
+        if !pinned_refs.is_empty() && (blobs_src_dir.is_none() || blobs_dst_dir.is_none()) {
+            cleanup_partial_backup(&copied_paths);
+            return Err(format!(
+                "backup aborted: {} pinned artifact blob(s) exist but blob source/destination directory is missing",
+                pinned_refs.len()
+            )
+            .into());
+        }
+
         let mut copied_blob_count = 0usize;
         if let (Some(src_dir), Some(dst_dir)) = (blobs_src_dir, blobs_dst_dir) {
             std::fs::create_dir_all(dst_dir)?;
             for sha in &pinned_refs {
+                if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    cleanup_partial_backup(&copied_paths);
+                    return Err(format!("backup aborted: invalid pinned artifact sha256 '{}'", sha).into());
+                }
                 let src_blob = src_dir.join(sha);
-                if src_blob.exists() {
-                    let actual_sha = sha256_file(&src_blob)?;
-                    if &actual_sha != sha {
-                        return Err(format!("blob hash mismatch for {}", sha).into());
-                    }
-                    std::fs::copy(&src_blob, dst_dir.join(sha))?;
-                    copied_blob_count += 1;
+                if !src_blob.exists() {
+                    cleanup_partial_backup(&copied_paths);
+                    return Err(format!("backup aborted: missing pinned artifact blob {}", sha).into());
+                }
+                let actual_sha = sha256_file(&src_blob)?;
+                if &actual_sha != sha {
+                    cleanup_partial_backup(&copied_paths);
+                    return Err(format!("backup aborted: blob hash mismatch for {}", sha).into());
+                }
+                let dst_blob = dst_dir.join(sha);
+                std::fs::copy(&src_blob, &dst_blob)?;
+                let copied_sha = sha256_file(&dst_blob)?;
+                if &copied_sha != sha {
+                    cleanup_partial_backup(&copied_paths);
+                    return Err(format!("backup aborted: copied blob verification failed for {}", sha).into());
+                }
+                copied_paths.push(dst_blob);
+                copied_blob_count += 1;
+            }
+            for entry in std::fs::read_dir(dst_dir)? {
+                let entry = entry?;
+                let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if fname == "secrets" || fname.ends_with(".key") || fname.ends_with(".pem") {
+                    cleanup_partial_backup(&copied_paths);
+                    return Err(format!("backup aborted: disallowed secret file '{}' in destination", fname).into());
                 }
             }
         }
+
+        if let Some(backup_parent) = backup_db_path.parent() {
+            let sibling_in_backup = backup_parent.join("secrets");
+            let same_dir_as_src_secrets = blobs_src_dir
+                .and_then(|s| s.parent())
+                .map(|p| p.join("secrets") == sibling_in_backup)
+                .unwrap_or(false);
+            if sibling_in_backup.exists() && !same_dir_as_src_secrets {
+                cleanup_partial_backup(&copied_paths);
+                return Err("backup aborted: secrets directory found in backup output root".into());
+            }
+        }
+        let secrets_excluded = true;
 
         let db_sha256 = sha256_file(backup_db_path)?;
         Ok(BackupManifest {
@@ -575,7 +743,7 @@ impl PersistenceStore {
             db_sha256,
             pinned_artifact_sha256s: pinned_refs,
             copied_blob_count,
-            secrets_excluded: true,
+            secrets_excluded,
             external_repos_separate: true,
         })
     }

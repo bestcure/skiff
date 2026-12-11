@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeLockRecord {
     pub pid: u32,
     pub process_start_time_100ns: u64,
@@ -12,6 +13,19 @@ pub struct RuntimeLockRecord {
     pub ipc_addr: String,
     pub auth_token: String,
     pub started_at_epoch_ms: u128,
+}
+
+impl fmt::Debug for RuntimeLockRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RuntimeLockRecord")
+            .field("pid", &self.pid)
+            .field("process_start_time_100ns", &self.process_start_time_100ns)
+            .field("runtime_instance_id", &self.runtime_instance_id)
+            .field("ipc_addr", &self.ipc_addr)
+            .field("auth_token", &"<REDACTED>")
+            .field("started_at_epoch_ms", &self.started_at_epoch_ms)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,19 +207,10 @@ impl ExclusiveRuntimeLock {
 }
 
 #[cfg(windows)]
-pub fn apply_user_only_acl(path: &Path) -> io::Result<()> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HLOCAL};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
-    };
-    use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL,
-        DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PROTECTED_DACL_SECURITY_INFORMATION,
-        TOKEN_QUERY, TOKEN_USER,
-    };
+fn current_user_only_sddl() -> io::Result<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HLOCAL};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     unsafe {
@@ -241,7 +246,94 @@ pub fn apply_user_only_acl(path: &Path) -> io::Result<()> {
         let sid_str = String::from_utf16_lossy(std::slice::from_raw_parts(sid_wstr, len));
         LocalFree(sid_wstr as HLOCAL);
 
-        let sddl = format!("D:P(A;;FA;;;{})", sid_str);
+        Ok(format!("D:P(A;;FA;;;{})", sid_str))
+    }
+}
+
+/// Creates a new file with a protected user-only DACL at creation time BEFORE writing
+/// any secret bytes so token contents never exist under inherited parent ACLs.
+#[cfg(windows)]
+pub fn write_file_with_user_only_dacl(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::ffi::OsStr;
+    use std::io::Write;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use windows_sys::Win32::Foundation::{LocalFree, HLOCAL, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
+    };
+
+    let sddl = current_user_only_sddl()?;
+    let sddl_w: Vec<u16> = OsStr::new(&sddl).encode_wide().chain(Some(0)).collect();
+    let path_w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+
+    let mut file = unsafe {
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_w.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+
+        let mut sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        };
+        let handle = CreateFileW(
+            path_w.as_ptr(),
+            FILE_GENERIC_WRITE,
+            0,
+            &mut sa,
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        let os_err = if handle == INVALID_HANDLE_VALUE {
+            Some(io::Error::last_os_error())
+        } else {
+            None
+        };
+        LocalFree(sd as HLOCAL);
+
+        if let Some(err) = os_err {
+            return Err(err);
+        }
+        File::from_raw_handle(handle as RawHandle)
+    };
+
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn apply_user_only_acl(path: &Path) -> io::Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HLOCAL};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SDDL_REVISION_1,
+        SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        PROTECTED_DACL_SECURITY_INFORMATION,
+    };
+
+    let sddl = current_user_only_sddl()?;
+    unsafe {
         let sddl_w: Vec<u16> = OsStr::new(&sddl).encode_wide().chain(Some(0)).collect();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -328,6 +420,18 @@ pub fn read_file_sddl(path: &Path) -> io::Result<String> {
         LocalFree(str_sd as HLOCAL);
         Ok(out)
     }
+}
+
+#[cfg(not(windows))]
+pub fn write_file_with_user_only_dacl(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = File::create(path)?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -425,13 +529,19 @@ pub fn write_lock_atomic(lock_path: &Path, record: &RuntimeLockRecord) -> io::Re
     let tmp_path = PathBuf::from(format!("{}.tmp.{}", lock_path.display(), std::process::id()));
     let json = serde_json::to_string_pretty(record)
         .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
-    fs::write(&tmp_path, json)?;
-    apply_user_only_acl(&tmp_path)?;
-    if lock_path.exists() {
-        fs::remove_file(lock_path)?;
+    write_file_with_user_only_dacl(&tmp_path, json.as_bytes())?;
+    let publish_res = (|| -> io::Result<()> {
+        if lock_path.exists() {
+            fs::remove_file(lock_path)?;
+        }
+        fs::rename(&tmp_path, lock_path)?;
+        apply_user_only_acl(lock_path)?;
+        Ok(())
+    })();
+    if let Err(e) = publish_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
     }
-    fs::rename(&tmp_path, lock_path)?;
-    apply_user_only_acl(lock_path)?;
     Ok(())
 }
 

@@ -125,7 +125,7 @@
       }
     },
     "agy": {
-      "version": "1.5.27",
+      "version": "1.5.27 (recorded pre-probe in wave0-env; agy logs omit version)",
       "auth": {
         "status": "supported",
         "evidence": "raw/agy/01-auth-usage.log"

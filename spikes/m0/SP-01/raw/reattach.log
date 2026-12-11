@@ -1,27 +1,30 @@
 === TEST 2: UI CLOSE / REOPEN SURVIVAL ===
 Client1 (exit=0):
 UNAUTH_CHECK_STATUS=401
-HEALTH pid=28596 start=134414256629234852 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a ticks=3 retained=4 earliest=1 latest=4
-EVENT seq=1 kind=runtime.started tick=0 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=2 kind=worker.heartbeat tick=1 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=3 kind=worker.heartbeat tick=2 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=4 kind=worker.heartbeat tick=3 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=5 kind=worker.heartbeat tick=4 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-LAST_SEQ=5
+HEALTH pid=35016 start=134414280036146452 instance_id=01a262d4-3334-756b-823f-3a70a221eb39 ticks=6 retained=7 earliest=1 latest=7
+EVENT seq=1 kind=runtime.started tick=0 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=2 kind=worker.heartbeat tick=1 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=3 kind=worker.heartbeat tick=2 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=4 kind=worker.heartbeat tick=3 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=5 kind=worker.heartbeat tick=4 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=6 kind=worker.heartbeat tick=5 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=7 kind=worker.heartbeat tick=6 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=8 kind=worker.heartbeat tick=7 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+LAST_SEQ=8
 UI closed; sleeping 1.5s while runtime continues...
-Runtime still alive: PID=28596
-Client2 reattach after_seq=5 (exit=0):
-HEALTH pid=28596 start=134414256629234852 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a ticks=14 retained=15 earliest=1 latest=15
-EVENT seq=6 kind=worker.heartbeat tick=5 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=7 kind=worker.heartbeat tick=6 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=8 kind=worker.heartbeat tick=7 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=9 kind=worker.heartbeat tick=8 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=10 kind=worker.heartbeat tick=9 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=11 kind=worker.heartbeat tick=10 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=12 kind=worker.heartbeat tick=11 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=13 kind=worker.heartbeat tick=12 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=14 kind=worker.heartbeat tick=13 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=15 kind=worker.heartbeat tick=14 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=16 kind=worker.heartbeat tick=15 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-EVENT seq=17 kind=worker.heartbeat tick=16 instance_id=01a262b0-7bde-77db-afb7-4367b52e852a
-LAST_SEQ=17
+Runtime still alive: PID=35016
+Client2 reattach after_seq=8 (exit=0):
+HEALTH pid=35016 start=134414280036146452 instance_id=01a262d4-3334-756b-823f-3a70a221eb39 ticks=17 retained=18 earliest=1 latest=18
+EVENT seq=9 kind=worker.heartbeat tick=8 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=10 kind=worker.heartbeat tick=9 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=11 kind=worker.heartbeat tick=10 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=12 kind=worker.heartbeat tick=11 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=13 kind=worker.heartbeat tick=12 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=14 kind=worker.heartbeat tick=13 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=15 kind=worker.heartbeat tick=14 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=16 kind=worker.heartbeat tick=15 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=17 kind=worker.heartbeat tick=16 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=18 kind=worker.heartbeat tick=17 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=19 kind=worker.heartbeat tick=18 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+EVENT seq=20 kind=worker.heartbeat tick=19 instance_id=01a262d4-3334-756b-823f-3a70a221eb39
+LAST_SEQ=20

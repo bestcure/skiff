@@ -45,18 +45,44 @@ export function redact(text) {
 }
 
 export function appendBounded(current, chunk, maxBytes = MAX_CAPTURE_BYTES) {
-  if (Buffer.byteLength(current, "utf8") >= maxBytes) return current;
-  const remaining = maxBytes - Buffer.byteLength(current, "utf8");
+  if (!chunk || chunk.length === 0) return current;
+  const marker = maxBytes === MAX_CAPTURE_BYTES ? "\n[TRUNCATED_AT_2MB]\n" : `\n[TRUNCATED_AT_${maxBytes}B]\n`;
+  if (current.includes("[TRUNCATED_AT_")) return current;
+  const currentBytes = Buffer.byteLength(current, "utf8");
+  if (currentBytes >= maxBytes) {
+    return current + marker;
+  }
+  const remaining = maxBytes - currentBytes;
   const buf = Buffer.from(chunk, "utf8");
   if (buf.length <= remaining) {
     return current + chunk;
   }
-  return current + buf.subarray(0, remaining).toString("utf8") + "\n[TRUNCATED_AT_2MB]\n";
+  return current + buf.subarray(0, remaining).toString("utf8") + marker;
 }
 
-export function parseLogFile(rawDir, cli, name) {
-  const fullPath = path.join(rawDir, cli, `${name}.log`);
-  const content = fs.readFileSync(fullPath, "utf8");
+export function createBoundedBuffer(maxBytes = MAX_CAPTURE_BYTES) {
+  let text = "";
+  let truncated = false;
+  return {
+    append(chunk) {
+      if (!chunk || chunk.length === 0) return;
+      const next = appendBounded(text, chunk, maxBytes);
+      if (next.includes("[TRUNCATED_AT_") && !text.includes("[TRUNCATED_AT_")) {
+        truncated = true;
+      }
+      text = next;
+    },
+    get text() {
+      return text;
+    },
+    get truncated() {
+      return truncated;
+    },
+  };
+}
+
+export function parseLogContent(rawContent, relPath) {
+  const content = String(rawContent).replace(/\r\n/g, "\n");
   const headerMatch = content.match(
     /EXIT_CODE:\s*(-?\d+)\s*\|\s*SIGNAL:\s*(\S+)\s*\|\s*TIMED_OUT:\s*(true|false)\s*\|\s*ELAPSED_MS:\s*(\d+)/
   );
@@ -68,14 +94,17 @@ export function parseLogFile(rawDir, cli, name) {
   const extraMatch = content.match(/^EXTRA:\s*(.*)$/m);
   const extra = extraMatch ? extraMatch[1] : "";
 
-  const outSplit = content.split("--- STDOUT (redacted) ---\n");
+  const outMarker = "--- STDOUT (redacted) ---\n";
+  const outSplit = content.split(outMarker);
+  const hasStdoutSection = outSplit.length >= 2;
   const afterOut = outSplit[1] ?? "";
   const errSplit = afterOut.split("\n--- STDERR (redacted) ---\n");
   const stdout = errSplit[0] ?? "";
   const stderr = errSplit[1] ?? "";
 
   return {
-    path: `raw/${cli}/${name}.log`,
+    path: relPath,
+    validHeader: Boolean(headerMatch) && hasStdoutSection,
     exitCode,
     signal,
     timedOut,
@@ -87,7 +116,13 @@ export function parseLogFile(rawDir, cli, name) {
   };
 }
 
+export function parseLogFile(rawDir, cli, name) {
+  const fullPath = path.join(rawDir, cli, `${name}.log`);
+  return parseLogContent(fs.readFileSync(fullPath, "utf8"), `raw/${cli}/${name}.log`);
+}
+
 export function isCliErrorOrTimeout(log) {
+  if (log.validHeader === false) return true;
   if (log.timedOut) return true;
   if (log.exitCode !== 0) return true;
   if (/"status"\s*:\s*"ERROR"/i.test(log.stdout)) return true;

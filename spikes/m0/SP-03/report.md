@@ -1,11 +1,11 @@
-# SP-03 — Agent CLI Capability Matrix Spike Report (Round 1 Rework)
+# SP-03 — Agent CLI Capability Matrix Spike Report (Round 2 Rework)
 
 - **Spike ID**: SP-03
-- **Branch**: `spike/m0-wave1` (Rework addressing `CDX-006`, `CDX-007`, `CDX-008`, `CDX-009`, `CDX-013`)
+- **Branch**: `spike/m0-wave1` (Rework Round 2 addressing `CDX-006`, `CDX-013`, `CDX-014`, `CDX-017`/`CLD-001`, `CLD-007`)
 - **Environment**: Windows 11 (`10.0.26300.0`, `x86_64`), Node `v24.13.0`
-  - **Claude Code**: `2.1.341 (Claude Code)`
-  - **Codex CLI**: `codex-cli 0.175.0`
-  - **AGY CLI**: `1.5.27` (`%LOCALAPPDATA%\agy\bin\agy.exe`)
+  - **Claude Code**: `2.1.341 (Claude Code)` (parsed from `raw/claude/03-stream.log`)
+  - **Codex CLI**: `codex-cli 0.175.0` (parsed from `raw/codex/02-headless.log`)
+  - **AGY CLI**: `1.5.27` (recorded pre-probe in [`../wave0-env/raw/00-versions.log`](../wave0-env/raw/00-versions.log); AGY probe logs omit version string)
 - **Verdict**: **Validated with Constraints**
 
 ## 1. Objective
@@ -37,11 +37,13 @@ Empirically probe 13 capabilities (`auth`, `headless`, `stream`, `pty`, `resume`
 | `usage` | `supported` (`usage` + `modelUsage` in `stream-json`/`json`) | `supported` (`turn.completed.usage`) | `supported` (`agy usage --json` + per-turn `usage`) |
 
 ## 4. Key Constraints & Reproducibility Guarantees
-1. **Fail-Closed Classifier**: `classify-matrix.mjs` fails closed on `TIMED_OUT: true`, `EXIT_CODE != 0`, `"status":"ERROR"`, or `"finished_reason":"print_timeout"`, and `test-classifier.mjs` verifies exact parity with `capability-matrix.json`.
-2. **PII / Path Redaction**: All committed raw logs sanitize Windows profile directories (`C:\Users\<REDACTED_USER>`) alongside emails, JWTs, and API keys.
-3. **Interactive PTY & Unexercised Flows**: Piped checks leave `pty` (`all 3`), `codex.live_input`, `codex.approval`, `agy.mcp`, `agy.approval`, and `agy.live_input` as `unknown`, plus `codex.mcp` and `agy.sandbox` as `error` until verified in SP-04/SP-08/M2.
+1. **Fail-Closed Classifier & Line-Ending Parity**: `lib-probes.mjs` normalizes `\r\n` to `\n` and validates `EXIT_CODE` + `--- STDOUT (redacted) ---` headers (`validHeader`); `classify-matrix.mjs` fails closed (`error`) on invalid headers, timeouts, non-zero exit codes, `"status":"ERROR"`, `"finished_reason":"print_timeout"`, or corrupt/unreadable logs (including `usage` and `pty`/`approval`/`live_input`/`mcp`).
+2. **Positive Enforcement Telemetry (`approval` & `sandbox`)**: `claude.approval` and `claude.sandbox` require parsed `permission_denials` entries containing `tool_name` + `tool_input` alongside `file_created=false`/`forbidden_file_created=false`; `codex.sandbox` requires a failed `command_execution` with OS access denial; `agy.sandbox` rejects empty/no-op `"No tool attempted"` outputs unless positive denial telemetry is present.
+3. **Bounded Subprocess Capture & Exact Display Arguments**: Every subprocess listener in `run-probes.mjs` and `run-reprobes.mjs` uses `appendBounded()` (2 MB cap with idempotent `[TRUNCATED_AT_*]` markers even at exact-limit boundaries), and `saveRaw()` records full sanitized `formatCmd()` argument vectors without `...` placeholders.
+4. **Interactive PTY & Unexercised Flows**: Piped checks leave `pty` (`all 3`), `codex.live_input`, `codex.approval`, `agy.mcp`, `agy.approval`, and `agy.live_input` as `unknown`, plus `codex.mcp` and `agy.sandbox` as `error` until verified in SP-04/SP-08/M2.
 
 ## 5. Raw Evidence
+- Classifier Regression Test Log (LF/CRLF parity, negative security tests, truncation boundary, corruption fail-closed): [`raw/classifier-tests.log`](raw/classifier-tests.log)
 - Capability Matrix JSON: [`raw/capability-matrix.json`](raw/capability-matrix.json)
 - Claude logs (12 files): [`raw/claude/`](raw/claude/)
 - Codex logs (12 files): [`raw/codex/`](raw/codex/)

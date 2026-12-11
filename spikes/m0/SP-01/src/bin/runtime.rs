@@ -167,6 +167,13 @@ async fn main() {
                 if let Ok(LockStatus::LiveMatch(existing)) = inspect_lock(&lock_path) {
                     print_already_running(&existing);
                 } else {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "ALREADY_LOCKED",
+                            "lock_file": lock_path.display().to_string()
+                        })
+                    );
                     eprintln!("ALREADY_LOCKED: exclusive runtime lock is currently held");
                 }
                 std::process::exit(2);
@@ -238,6 +245,13 @@ async fn main() {
             if let Ok(LockStatus::LiveMatch(existing)) = inspect_lock(&lock_path) {
                 print_already_running(&existing);
             } else {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "ALREADY_LOCKED",
+                        "lock_file": lock_path.display().to_string()
+                    })
+                );
                 eprintln!("ALREADY_LOCKED: exclusive runtime lock held by another process");
             }
             std::process::exit(2);

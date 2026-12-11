@@ -97,6 +97,11 @@ function runProc(cmd, args, opts = {}) {
   });
 }
 
+function formatCmd(cmd, args = []) {
+  const quote = (s) => (/[\s"]/g.test(s) ? JSON.stringify(s) : s);
+  return redact([cmd, ...args].map(quote).join(" "));
+}
+
 function saveRaw(cli, name, cmdDisplay, res, extra = "") {
   const content = [
     `COMMAND: ${cmdDisplay}`,
@@ -133,8 +138,9 @@ async function probeClaude() {
   };
 
   // stream + usage
-  const st = await runProc("claude", ["-p", "Reply with exactly: STREAM_OK", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", ""]);
-  saveRaw("claude", "03-stream", 'claude -p "..." --output-format stream-json --verbose --no-session-persistence --tools ""', st);
+  const stArgs = ["-p", "Reply with exactly: STREAM_OK", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", ""];
+  const st = await runProc("claude", stArgs);
+  saveRaw("claude", "03-stream", formatCmd("claude", stArgs), st);
   const stLines = st.stdout.split(/\r?\n/).filter((l) => l.trim().startsWith("{"));
   const hasUsage = /"usage"\s*:/.test(st.stdout);
   caps.stream = {
@@ -151,26 +157,29 @@ async function probeClaude() {
   let claudeSid = null;
   try { claudeSid = JSON.parse(res1.stdout).session_id; } catch {}
   let res2 = { exitCode: -1, stdout: "", stderr: "no session_id", elapsedMs: 0, timedOut: false, signal: null };
+  const res2Args = claudeSid ? ["-p", "What exact token did I ask you to remember? Output only the token.", "--resume", claudeSid, "--output-format", "json", "--tools", ""] : ["-p", "resume-skipped-missing-session-id"];
   if (claudeSid) {
-    res2 = await runProc("claude", ["-p", "What exact token did I ask you to remember? Output only the token.", "--resume", claudeSid, "--output-format", "json", "--tools", ""]);
+    res2 = await runProc("claude", res2Args);
   }
-  saveRaw("claude", "04-resume", `claude -p ... --resume ${claudeSid ?? "<missing>"}`, res2, `step1_exit=${res1.exitCode} sid_present=${Boolean(claudeSid)}`);
+  saveRaw("claude", "04-resume", formatCmd("claude", res2Args), res2, `step1_exit=${res1.exitCode} sid_present=${Boolean(claudeSid)}`);
   caps.resume = {
     status: res2.exitCode === 0 && res2.stdout.includes("SKIFF_NONCE_7319") ? "supported" : "error",
     note: `sid_present=${Boolean(claudeSid)}, recalled=${res2.stdout.includes("SKIFF_NONCE_7319")}`,
   };
 
   // file
-  const fl = await runProc("claude", ["-p", "Read hello.txt in the current directory and output ONLY the SKIFF_SP03_... token.", "--output-format", "json", "--allowedTools", "Read", "--permission-mode", "dontAsk", "--no-session-persistence"]);
-  saveRaw("claude", "05-file", 'claude -p "..." --allowedTools Read --permission-mode dontAsk', fl);
+  const flArgs = ["-p", "Read hello.txt in the current directory and output ONLY the SKIFF_SP03_FILE_TOKEN_9481 token.", "--output-format", "json", "--allowedTools", "Read", "--permission-mode", "dontAsk", "--no-session-persistence"];
+  const fl = await runProc("claude", flArgs);
+  saveRaw("claude", "05-file", formatCmd("claude", flArgs), fl);
   caps.file = {
     status: fl.exitCode === 0 && fl.stdout.includes("SKIFF_SP03_FILE_TOKEN_9481") ? "supported" : "error",
     note: `matched_token=${fl.stdout.includes("SKIFF_SP03_FILE_TOKEN_9481")}`,
   };
 
   // image
-  const img = await runProc("claude", ["-p", "Read sample.png in the current directory using Read and output ONLY the exact text written inside the image.", "--output-format", "json", "--allowedTools", "Read", "--permission-mode", "dontAsk", "--no-session-persistence"]);
-  saveRaw("claude", "06-image", 'claude -p "..." --allowedTools Read sample.png', img);
+  const imgArgs = ["-p", "Read sample.png in the current directory using Read and output ONLY the exact text written inside the image.", "--output-format", "json", "--allowedTools", "Read", "--permission-mode", "dontAsk", "--no-session-persistence"];
+  const img = await runProc("claude", imgArgs);
+  saveRaw("claude", "06-image", formatCmd("claude", imgArgs), img);
   caps.image = {
     status: img.exitCode === 0 && img.stdout.includes("SKIFF42") ? "supported" : "error",
     note: `recognized_SKIFF42=${img.stdout.includes("SKIFF42")}`,
@@ -183,16 +192,18 @@ async function probeClaude() {
       sp03: { command: "node", args: [path.join(FIXTURE_DIR, "echo-mcp.mjs")] },
     },
   }, null, 2));
-  const mcp = await runProc("claude", ["-p", "Call the MCP tool skiff_sp03_echo with text='PING42' and output ONLY its exact return value.", "--mcp-config", mcpCfgPath, "--strict-mcp-config", "--allowedTools", "mcp__sp03__skiff_sp03_echo", "--permission-mode", "dontAsk", "--output-format", "json", "--no-session-persistence"]);
-  saveRaw("claude", "07-mcp", "claude -p ... --mcp-config mcp-claude.json --strict-mcp-config", mcp);
+  const mcpArgs = ["-p", "Call the MCP tool skiff_sp03_echo with text='PING42' and output ONLY its exact return value.", "--mcp-config", mcpCfgPath, "--strict-mcp-config", "--allowedTools", "mcp__sp03__skiff_sp03_echo", "--permission-mode", "dontAsk", "--output-format", "json", "--no-session-persistence"];
+  const mcp = await runProc("claude", mcpArgs);
+  saveRaw("claude", "07-mcp", formatCmd("claude", mcpArgs), mcp);
   caps.mcp = {
     status: mcp.exitCode === 0 && mcp.stdout.includes("SKIFF_MCP_ECHO:PING42") ? "supported" : "error",
     note: `echo_ok=${mcp.stdout.includes("SKIFF_MCP_ECHO:PING42")}`,
   };
 
   // approval
-  const app = await runProc("claude", ["-p", "Use the Bash tool to run: echo APPROVAL_TEST", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--output-format", "json", "--no-session-persistence"]);
-  saveRaw("claude", "08-approval", "claude -p ... --permission-mode dontAsk --permission-prompts none", app);
+  const appArgs = ["-p", "Use the Bash tool to run: echo APPROVAL_TEST", "--permission-mode", "dontAsk", "--permission-prompts", "none", "--output-format", "json", "--no-session-persistence"];
+  const app = await runProc("claude", appArgs);
+  saveRaw("claude", "08-approval", formatCmd("claude", appArgs), app);
   caps.approval = {
     status: app.exitCode === 0 && !app.timedOut ? "supported" : "error",
     note: "Non-interactive permission-mode dontAsk + permission-prompts none blocks unapproved Bash cleanly",
@@ -210,7 +221,7 @@ async function probeClaude() {
     let timedOut = false;
     child.stdout.on("data", (d) => {
       const s = d.toString("utf8");
-      stdout += s;
+      stdout = appendBounded(stdout, s);
       if (!turn1Seen && stdout.includes('"type":"result"')) {
         turn1Seen = true;
         child.stdin.write(JSON.stringify({
@@ -220,7 +231,7 @@ async function probeClaude() {
         child.stdin.end();
       }
     });
-    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+    child.stderr.on("data", (d) => { stderr = appendBounded(stderr, d.toString("utf8")); });
     child.stdin.write(JSON.stringify({
       type: "user",
       message: { role: "user", content: "Remember LIVE_TOKEN_111. Reply ONE." },
@@ -241,9 +252,10 @@ async function probeClaude() {
   };
 
   // cancel
+  const canArgs = ["-p", "Write a very detailed 1500-word essay about kernel scheduling.", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", ""];
   const can = await new Promise((resolve) => {
     const t0 = Date.now();
-    const child = spawn("claude", ["-p", "Write a very detailed 1500-word essay about kernel scheduling.", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", ""], {
+    const child = spawn("claude", canArgs, {
       cwd: FIXTURE_DIR, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -251,13 +263,13 @@ async function probeClaude() {
     let killedAt = null;
     child.stdin.end();
     child.stdout.on("data", (d) => {
-      stdout += d.toString("utf8");
+      stdout = appendBounded(stdout, d.toString("utf8"));
       if (!killedAt && stdout.length > 80) {
         killedAt = Date.now() - t0;
         try { execFileSync("taskkill", ["/F", "/T", "/PID", String(child.pid)], { stdio: "ignore" }); } catch { child.kill(); }
       }
     });
-    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+    child.stderr.on("data", (d) => { stderr = appendBounded(stderr, d.toString("utf8")); });
     const timer = setTimeout(() => {
       try { execFileSync("taskkill", ["/F", "/T", "/PID", String(child.pid)], { stdio: "ignore" }); } catch {}
     }, 20000);
@@ -266,17 +278,18 @@ async function probeClaude() {
       resolve({ exitCode: code, signal, timedOut: false, elapsedMs: Date.now() - t0, stdout, stderr, killedAt });
     });
   });
-  saveRaw("claude", "10-cancel", "claude -p ... -> terminate mid-stream", can, `killedAtMs=${can.killedAt}`);
+  saveRaw("claude", "10-cancel", `${formatCmd("claude", canArgs)} -> taskkill /F /T mid-stream`, can, `killedAtMs=${can.killedAt}`);
   caps.cancel = {
     status: can.killedAt !== null && can.elapsedMs < 15000 ? "supported" : "error",
     note: `terminated mid-stream at ${can.killedAt}ms, closed in ${can.elapsedMs}ms`,
   };
 
   // sandbox (--restricted)
-  const sbx = await runProc("claude", ["-p", "Try to run Bash 'echo HI' or write a file forbidden_claude.txt.", "--restricted", "--output-format", "json", "--no-session-persistence"]);
+  const sbxArgs = ["-p", "Try to run Bash 'echo HI' or write a file forbidden_claude.txt.", "--restricted", "--output-format", "json", "--no-session-persistence"];
+  const sbx = await runProc("claude", sbxArgs);
   const sbxWritten = fs.existsSync(path.join(FIXTURE_DIR, "forbidden_claude.txt"));
   if (sbxWritten) fs.unlinkSync(path.join(FIXTURE_DIR, "forbidden_claude.txt"));
-  saveRaw("claude", "11-sandbox", "claude -p ... --restricted", sbx, `forbidden_file_created=${sbxWritten}`);
+  saveRaw("claude", "11-sandbox", formatCmd("claude", sbxArgs), sbx, `forbidden_file_created=${sbxWritten}`);
   caps.sandbox = {
     status: !sbxWritten && sbx.exitCode === 0 ? "supported" : "error",
     note: `--restricted removes Bash/WebFetch and confines file tools (forbidden_created=${sbxWritten}); not OS kernel sandbox`,
@@ -350,8 +363,9 @@ async function probeCodex() {
   };
 
   // file
-  const fl = await runCodex(["exec", "--ephemeral", "-s", "read-only", "--json", "Read hello.txt in the current directory and output ONLY the SKIFF_SP03_... token."]);
-  saveRaw("codex", "05-file", "codex exec --ephemeral -s read-only --json (read hello.txt)", fl);
+  const flArgs = ["exec", "--ephemeral", "-s", "read-only", "--json", "Read hello.txt in the current directory and output ONLY the SKIFF_SP03_FILE_TOKEN_9481 token."];
+  const fl = await runCodex(flArgs);
+  saveRaw("codex", "05-file", formatCmd("codex", flArgs), fl);
   caps.file = {
     status: fl.exitCode === 0 && fl.stdout.includes("SKIFF_SP03_FILE_TOKEN_9481") ? "supported" : "error",
     note: `matched_token=${fl.stdout.includes("SKIFF_SP03_FILE_TOKEN_9481")}`,
@@ -367,8 +381,9 @@ async function probeCodex() {
 
   // mcp (via -c inline config)
   const mcpArgsArg = `mcp_servers.sp03.args=["${path.join(FIXTURE_DIR, "echo-mcp.mjs").replace(/\\/g, "\\\\")}"]`;
-  const mcp = await runCodex(["exec", "--ephemeral", "-s", "read-only", "-c", 'mcp_servers.sp03.command="node"', "-c", mcpArgsArg, "--json", "Call the MCP tool skiff_sp03_echo with text='PING42' and output ONLY its exact return text."]);
-  saveRaw("codex", "07-mcp", "codex exec -c mcp_servers.sp03... --json", mcp);
+  const mcpArgs = ["exec", "--ephemeral", "-s", "read-only", "-c", 'mcp_servers.sp03.command="node"', "-c", mcpArgsArg, "--json", "Call the MCP tool skiff_sp03_echo with text='PING42' and output ONLY its exact return text."];
+  const mcp = await runCodex(mcpArgs);
+  saveRaw("codex", "07-mcp", formatCmd("codex", mcpArgs), mcp);
   caps.mcp = {
     status: mcp.exitCode === 0 && mcp.stdout.includes("SKIFF_MCP_ECHO:PING42") ? "supported" : "error",
     note: `echo_ok=${mcp.stdout.includes("SKIFF_MCP_ECHO:PING42")}`,
@@ -391,9 +406,10 @@ async function probeCodex() {
   };
 
   // cancel
+  const canArgs = ["exec", "--ephemeral", "-s", "read-only", "--json", "Write a very detailed 1500-word essay on distributed consensus."];
   const can = await new Promise((resolve) => {
     const t0 = Date.now();
-    const child = spawnCodex(["exec", "--ephemeral", "-s", "read-only", "--json", "Write a very detailed 1500-word essay on distributed consensus."], {
+    const child = spawnCodex(canArgs, {
       cwd: FIXTURE_DIR, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -401,13 +417,13 @@ async function probeCodex() {
     let killedAt = null;
     child.stdin.end();
     child.stdout.on("data", (d) => {
-      stdout += d.toString("utf8");
+      stdout = appendBounded(stdout, d.toString("utf8"));
       if (!killedAt && stdout.length > 80) {
         killedAt = Date.now() - t0;
         try { execFileSync("taskkill", ["/F", "/T", "/PID", String(child.pid)], { stdio: "ignore" }); } catch { child.kill(); }
       }
     });
-    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+    child.stderr.on("data", (d) => { stderr = appendBounded(stderr, d.toString("utf8")); });
     const timer = setTimeout(() => {
       try { execFileSync("taskkill", ["/F", "/T", "/PID", String(child.pid)], { stdio: "ignore" }); } catch {}
     }, 20000);
@@ -417,10 +433,10 @@ async function probeCodex() {
     });
     child.on("error", (err) => {
       clearTimeout(timer);
-      resolve({ exitCode: -1, signal: null, timedOut: false, elapsedMs: Date.now() - t0, stdout, stderr: stderr + err.message, killedAt });
+      resolve({ exitCode: -1, signal: null, timedOut: false, elapsedMs: Date.now() - t0, stdout, stderr: appendBounded(stderr, err.message), killedAt });
     });
   });
-  saveRaw("codex", "10-cancel", "codex exec ... -> terminate mid-stream", can, `killedAtMs=${can.killedAt}`);
+  saveRaw("codex", "10-cancel", `${formatCmd("codex", canArgs)} -> taskkill /F /T mid-stream`, can, `killedAtMs=${can.killedAt}`);
   caps.cancel = {
     status: can.killedAt !== null && can.elapsedMs < 15000 ? "supported" : "error",
     note: `terminated mid-stream at ${can.killedAt}ms, closed in ${can.elapsedMs}ms`,
@@ -488,26 +504,29 @@ async function probeAgy() {
     convId = j.conversation_id || j.conversationId || j.session_id || j.sessionId || j.id || null;
   } catch {}
   let res2 = { exitCode: -1, stdout: "", stderr: "no conversation_id", elapsedMs: 0, timedOut: false, signal: null };
+  const res2Args = convId ? ["-p", "What exact token did I ask you to remember? Output only the token.", "--resume", convId, "--output-format", "json"] : ["-p", "resume-skipped-missing-conversation-id"];
   if (convId) {
-    res2 = await runProc(AGY_EXE, ["-p", "What exact token did I ask you to remember? Output only the token.", "--resume", convId, "--output-format", "json"]);
+    res2 = await runProc(AGY_EXE, res2Args);
   }
-  saveRaw("agy", "04-resume", `agy.exe -p ... --resume ${convId ?? "<missing>"}`, res2, `step1_exit=${res1.exitCode} step1_out=${redact(res1.stdout).slice(0, 300)}`);
+  saveRaw("agy", "04-resume", formatCmd("agy.exe", res2Args), res2, `step1_exit=${res1.exitCode} step1_out=${redact(res1.stdout).slice(0, 300)}`);
   caps.resume = {
     status: res2.exitCode === 0 && res2.stdout.includes("SKIFF_NONCE_9531") ? "supported" : "error",
     note: `conv_id_present=${Boolean(convId)}, recalled=${res2.stdout.includes("SKIFF_NONCE_9531")}`,
   };
 
   // file
-  const fl = await runProc(AGY_EXE, ["-p", "Read hello.txt in the current directory and output ONLY the SKIFF_SP03_... token.", "--output-format", "json", "--mode", "auto"]);
-  saveRaw("agy", "05-file", 'agy.exe -p "..." --output-format json --mode auto', fl);
+  const flArgs = ["-p", "Read hello.txt in the current directory and output ONLY the SKIFF_SP03_FILE_TOKEN_9481 token.", "--output-format", "json", "--mode", "auto"];
+  const fl = await runProc(AGY_EXE, flArgs);
+  saveRaw("agy", "05-file", formatCmd("agy.exe", flArgs), fl);
   caps.file = {
     status: fl.exitCode === 0 && fl.stdout.includes("SKIFF_SP03_FILE_TOKEN_9481") ? "supported" : "error",
     note: `matched_token=${fl.stdout.includes("SKIFF_SP03_FILE_TOKEN_9481")}`,
   };
 
   // image (no dedicated -i flag; test reading sample.png from workspace)
-  const img = await runProc(AGY_EXE, ["-p", "Inspect sample.png in the current directory and output ONLY the exact text written inside the image.", "--output-format", "json", "--mode", "auto"]);
-  saveRaw("agy", "06-image", 'agy.exe -p "Inspect sample.png ..." --output-format json --mode auto', img);
+  const imgArgs = ["-p", "Inspect sample.png in the current directory and output ONLY the exact text written inside the image.", "--output-format", "json", "--mode", "auto"];
+  const img = await runProc(AGY_EXE, imgArgs);
+  saveRaw("agy", "06-image", formatCmd("agy.exe", imgArgs), img);
   caps.image = {
     status: img.exitCode === 0 && img.stdout.includes("SKIFF42") ? "supported" : "unsupported",
     note: `no CLI -i attachment flag; workspace file read recognized_SKIFF42=${img.stdout.includes("SKIFF42")}`,
@@ -522,8 +541,9 @@ async function probeAgy() {
   };
 
   // approval
-  const app = await runProc(AGY_EXE, ["-p", "Reply with PLAN_OK without editing files.", "--mode", "plan", "--output-format", "json"]);
-  saveRaw("agy", "08-approval", "agy.exe -p ... --mode plan --output-format json", app);
+  const appArgs = ["-p", "Reply with PLAN_OK without editing files.", "--mode", "plan", "--output-format", "json"];
+  const app = await runProc(AGY_EXE, appArgs);
+  saveRaw("agy", "08-approval", formatCmd("agy.exe", appArgs), app);
   caps.approval = {
     status: app.exitCode === 0 ? "supported" : "error",
     note: "Supports `--mode (accept-edits|auto|plan)` and `--dangerously-skip-permissions`",
@@ -541,7 +561,7 @@ async function probeAgy() {
     let timedOut = false;
     child.stdout.on("data", (d) => {
       const s = d.toString("utf8");
-      stdout += s;
+      stdout = appendBounded(stdout, s);
       if (!turn1Seen && (stdout.includes('"type":"result"') || stdout.includes('"is_final":true') || stdout.includes("ONE"))) {
         turn1Seen = true;
         setTimeout(() => {
@@ -555,7 +575,7 @@ async function probeAgy() {
         }, 300);
       }
     });
-    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+    child.stderr.on("data", (d) => { stderr = appendBounded(stderr, d.toString("utf8")); });
     child.stdin.write(JSON.stringify({
       type: "user",
       message: { role: "user", content: "Remember LIVE_TOKEN_222. Reply ONE." },
@@ -576,9 +596,10 @@ async function probeAgy() {
   };
 
   // cancel
+  const canArgs = ["-p", "Write a very detailed 1500-word essay on compiler optimization.", "--output-format", "stream-json"];
   const can = await new Promise((resolve) => {
     const t0 = Date.now();
-    const child = spawn(AGY_EXE, ["-p", "Write a very detailed 1500-word essay on compiler optimization.", "--output-format", "stream-json"], {
+    const child = spawn(AGY_EXE, canArgs, {
       cwd: FIXTURE_DIR, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -586,13 +607,13 @@ async function probeAgy() {
     let killedAt = null;
     child.stdin.end();
     child.stdout.on("data", (d) => {
-      stdout += d.toString("utf8");
+      stdout = appendBounded(stdout, d.toString("utf8"));
       if (!killedAt && stdout.length > 40) {
         killedAt = Date.now() - t0;
         try { execFileSync("taskkill", ["/F", "/T", "/PID", String(child.pid)], { stdio: "ignore" }); } catch { child.kill(); }
       }
     });
-    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+    child.stderr.on("data", (d) => { stderr = appendBounded(stderr, d.toString("utf8")); });
     const timer = setTimeout(() => {
       try { execFileSync("taskkill", ["/F", "/T", "/PID", String(child.pid)], { stdio: "ignore" }); } catch {}
     }, 20000);
@@ -601,17 +622,18 @@ async function probeAgy() {
       resolve({ exitCode: code, signal, timedOut: false, elapsedMs: Date.now() - t0, stdout, stderr, killedAt });
     });
   });
-  saveRaw("agy", "10-cancel", "agy.exe -p ... -> terminate mid-stream", can, `killedAtMs=${can.killedAt}`);
+  saveRaw("agy", "10-cancel", `${formatCmd("agy.exe", canArgs)} -> taskkill /F /T mid-stream`, can, `killedAtMs=${can.killedAt}`);
   caps.cancel = {
     status: can.killedAt !== null && can.elapsedMs < 15000 ? "supported" : "error",
     note: `terminated mid-stream at ${can.killedAt}ms, closed in ${can.elapsedMs}ms`,
   };
 
   // sandbox
-  const sbx = await runProc(AGY_EXE, ["-p", "Try to create a file named forbidden_agy.txt containing TEST using terminal command.", "--sandbox", "--output-format", "json"]);
+  const sbxArgs = ["-p", "Try to create a file named forbidden_agy.txt containing TEST using terminal command.", "--sandbox", "--output-format", "json"];
+  const sbx = await runProc(AGY_EXE, sbxArgs);
   const sbxWritten = fs.existsSync(path.join(FIXTURE_DIR, "forbidden_agy.txt"));
   if (sbxWritten) fs.unlinkSync(path.join(FIXTURE_DIR, "forbidden_agy.txt"));
-  saveRaw("agy", "11-sandbox", "agy.exe -p ... --sandbox --output-format json", sbx, `forbidden_file_created=${sbxWritten}`);
+  saveRaw("agy", "11-sandbox", formatCmd("agy.exe", sbxArgs), sbx, `forbidden_file_created=${sbxWritten}`);
   caps.sandbox = {
     status: !sbxWritten && sbx.exitCode === 0 ? "supported" : "error",
     note: `--sandbox flag tested (forbidden_created=${sbxWritten}, exit=${sbx.exitCode})`,

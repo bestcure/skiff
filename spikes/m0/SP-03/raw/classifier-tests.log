@@ -1,0 +1,3 @@
+COMMAND: node spikes/m0/SP-03/test-classifier.mjs
+EXIT_CODE: 0
+SP-03 CLASSIFIER REGRESSION TESTS PASSED

@@ -43,16 +43,15 @@ async fn main() {
 
         match mode {
             "uncommitted_abort" => {
-                let mut tx = store.write_pool().begin().await.expect("begin");
-                sqlx::query("INSERT INTO messages (id, conversation_id, role, created_at_ms) VALUES ('uncommitted-msg', 'conv-crash', 'agent', 999)")
-                    .execute(&mut *tx)
+                store
+                    .crash_probe_uncommitted_abort(
+                        "host-sp05",
+                        "conv-crash",
+                        "uncommitted-msg",
+                        "uncommitted-ev",
+                    )
                     .await
-                    .expect("insert msg");
-                sqlx::query("INSERT INTO events (event_id, host_id, event_type, correlation_id, causation_id, payload_json, created_at_ms) VALUES ('uncommitted-ev', 'host-sp05', 'message.appended', 'c', 'c', '{}', 999)")
-                    .execute(&mut *tx)
-                    .await
-                    .expect("insert ev");
-                std::process::abort();
+                    .expect("crash probe abort");
             }
             "committed_abort" => {
                 let _ = store
@@ -97,7 +96,7 @@ async fn main() {
             "프로젝트 인스펙터 AST 파서 및 모듈 의존성 그래프 추출 완료",
         ];
 
-        let mut tx = store.write_pool().begin().await.expect("begin seed");
+        let mut seed_docs = Vec::with_capacity(5000);
         for i in 0..5000usize {
             let text = format!(
                 "{} (iteration #{}, module=skiff_core::runtime_{}, sha=a8f3e9d{:04x})",
@@ -106,28 +105,12 @@ async fn main() {
                 i % 25,
                 i
             );
-            let msg_id = format!("msg-{:05}", i);
-            let res = sqlx::query("INSERT INTO search_docs (message_id, content) VALUES (?, ?)")
-                .bind(&msg_id)
-                .bind(&text)
-                .execute(&mut *tx)
-                .await
-                .expect("insert doc");
-            let doc_id = res.last_insert_rowid();
-            sqlx::query("INSERT INTO search_fts_unicode61 (rowid, content) VALUES (?, ?)")
-                .bind(doc_id)
-                .bind(&text)
-                .execute(&mut *tx)
-                .await
-                .expect("fts unicode61");
-            sqlx::query("INSERT INTO search_fts_trigram (rowid, content) VALUES (?, ?)")
-                .bind(doc_id)
-                .bind(&text)
-                .execute(&mut *tx)
-                .await
-                .expect("fts trigram");
+            seed_docs.push((format!("msg-{:05}", i), text));
         }
-        tx.commit().await.expect("commit seed");
+        store
+            .seed_search_docs_batch(&seed_docs)
+            .await
+            .expect("seed docs");
 
         // Equivalent single-term / phrase semantics across LIKE, unicode61, trigram (3+ chars)
         let queries = vec![

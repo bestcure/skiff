@@ -3,7 +3,7 @@
   "host_id": "host-sp05",
   "snapshot_watermark_seq": 10,
   "pruned_through_seq": 0,
-  "db_sha256": "6749c1ace1ba1ebc4ee3db9a29ed5082bd31defeb4ca16b8cac61e6588941539",
+  "db_sha256": "6096d137e420febb95a6de13ad0a95d1fdb24129f9d05e7f0fbeea026be11ab9",
   "pinned_artifact_sha256s": [
     "36e3acd60e1b6b7d74675ff962e38aafc4cd0f5e45b3d203d66be9face672528"
   ],

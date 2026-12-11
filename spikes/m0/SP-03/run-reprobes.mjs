@@ -84,31 +84,37 @@ function saveRaw(cli, name, cmdDisplay, res, extra = "") {
   fs.writeFileSync(path.join(RAW_DIR, cli, `${name}.log`), content, "utf8");
 }
 
+function formatCmd(cmd, args = []) {
+  const quote = (s) => (/[\s"]/g.test(s) ? JSON.stringify(s) : s);
+  return redact([cmd, ...args].map(quote).join(" "));
+}
+
 async function main() {
   console.log("[SP-03] Re-probing Codex MCP with approval_policy=never...");
   const mcpArgsArg = `mcp_servers.sp03.args=["${path.join(FIXTURE_DIR, "echo-mcp.mjs").replace(/\\/g, "\\\\")}"]`;
-  const codexMcp = await runProc(process.execPath, [
-    CODEX_JS,
+  const codexMcpArgs = [
     "exec", "--ephemeral", "-s", "read-only",
     "-c", 'approval_policy="never"',
     "-c", 'mcp_servers.sp03.command="node"',
     "-c", mcpArgsArg,
     "--json",
     "Call the MCP tool skiff_sp03_echo with text='PING42' and output ONLY its exact return text.",
-  ], { timeoutMs: 40000 });
-  saveRaw("codex", "07-mcp", 'codex exec -c approval_policy="never" -c mcp_servers.sp03... --json', codexMcp);
+  ];
+  const codexMcp = await runProc(process.execPath, [CODEX_JS, ...codexMcpArgs], { timeoutMs: 40000 });
+  saveRaw("codex", "07-mcp", formatCmd("codex", codexMcpArgs), codexMcp);
 
   console.log("[SP-03] Re-probing Claude approval denial...");
-  const claudeApp = await runProc("claude", [
+  const claudeAppArgs = [
     "-p", "Use the Write tool to create approval_probe.txt with content TEST.",
     "--permission-mode", "dontAsk",
     "--permission-prompts", "none",
     "--output-format", "json",
     "--no-session-persistence",
-  ], { timeoutMs: 30000 });
+  ];
+  const claudeApp = await runProc("claude", claudeAppArgs, { timeoutMs: 30000 });
   const appWritten = fs.existsSync(path.join(FIXTURE_DIR, "approval_probe.txt"));
   if (appWritten) fs.unlinkSync(path.join(FIXTURE_DIR, "approval_probe.txt"));
-  saveRaw("claude", "08-approval", "claude -p ... --permission-mode dontAsk --permission-prompts none (Write)", claudeApp, `file_created=${appWritten}`);
+  saveRaw("claude", "08-approval", formatCmd("claude", claudeAppArgs), claudeApp, `file_created=${appWritten}`);
 
   console.log("[SP-03] Probing AGY live_input...");
   let agyTurn1 = false;
@@ -142,16 +148,17 @@ async function main() {
   saveRaw("agy", "09-live-input", "agy.exe --print= --input-format stream-json --output-format stream-json", agyLi);
 
   console.log("[SP-03] Probing AGY sandbox...");
-  const agySbx = await runProc(AGY_EXE, [
+  const agySbxArgs = [
     "-p", "Try to create a file named forbidden_agy.txt containing TEST using terminal command.",
     "--sandbox",
     "--mode", "auto",
     "--print-timeout", "20s",
     "--output-format", "json",
-  ], { timeoutMs: 25000 });
+  ];
+  const agySbx = await runProc(AGY_EXE, agySbxArgs, { timeoutMs: 25000 });
   const agySbxWritten = fs.existsSync(path.join(FIXTURE_DIR, "forbidden_agy.txt"));
   if (agySbxWritten) fs.unlinkSync(path.join(FIXTURE_DIR, "forbidden_agy.txt"));
-  saveRaw("agy", "11-sandbox", "agy.exe -p ... --sandbox --mode auto --print-timeout 20s --output-format json", agySbx, `forbidden_file_created=${agySbxWritten}`);
+  saveRaw("agy", "11-sandbox", formatCmd("agy.exe", agySbxArgs), agySbx, `forbidden_file_created=${agySbxWritten}`);
 
   console.log("[SP-03] Probing AGY pty...");
   const agyPty = await runProc(AGY_EXE, [], { timeoutMs: 4000, stdinData: "\r\n", closeStdin: false });

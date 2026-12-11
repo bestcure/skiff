@@ -1,29 +1,17 @@
-﻿cargo :     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.33s
-At line:2 char:1
-+ cargo test --manifest-path <REPO_ROOT>\spikes\m0\SP-05\Car ...
-+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: (    Finished `t...get(s) in 0.33s:String) [], RemoteException
+COMMAND: cargo test --manifest-path spikes/m0/SP-05/Cargo.toml --test persistence_tests crash_abort_atomicity_and_wal_recovery -- --nocapture
+EXIT_CODE: 0
+cargo :     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s
+At line:11 char:9
++ $cOut = cargo test --manifest-path '<REPO_ROOT>\spikes\m0\ ...
++         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Finished `t...get(s) in 0.35s:String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-     Running unittests src\lib.rs (spikes\m0\SP-05\target\debug\build\sp05-sqlite-persistence/e0bcb634645de7ae\out\sp05
-_sqlite_persistence-e0bcb634645de7ae.exe)
-
-running 0 tests
-
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
-     Running unittests src\main.rs (spikes\m0\SP-05\target\debug\build\sp05-sqlite-persistence/55fe3d953fff9d54\out\sp0
-5_sqlite_persistence-55fe3d953fff9d54.exe)
-
-running 0 tests
-
-test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
-
      Running tests\persistence_tests.rs (spikes\m0\SP-05\target\debug\build\sp05-sqlite-persistence/5de432bcc9bd4d18\ou
 t\persistence_tests-5de432bcc9bd4d18.exe)
 
 running 1 test
 test crash_abort_atomicity_and_wal_recovery ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 5.86s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 6.17s
 
