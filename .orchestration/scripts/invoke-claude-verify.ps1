@@ -1,7 +1,7 @@
 param(
-    [string]$RepoRoot = "<REPO_ROOT>",
+    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
     [Parameter(Mandatory = $true)][string]$CandidateSha,
-    [string]$PromptFile = "<REPO_ROOT>\.orchestration\prompts\claude-wave1-verify.md",
+    [string]$PromptFile = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")).Path "prompts\claude-wave1-verify.md"),
     [Parameter(Mandatory = $true)][string]$OutDir,
     [int]$TimeoutSeconds = 1500,
     [switch]$KeepWorktree

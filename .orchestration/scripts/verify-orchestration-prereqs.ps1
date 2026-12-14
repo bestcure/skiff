@@ -1,7 +1,7 @@
 param(
-    [string]$RepoRoot = "<REPO_ROOT>",
+    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
     [string]$CandidateSha = "abd7f23eb4db8a357cadc08b76ab62e4e765296a",
-    [string]$OutDir = "<REPO_ROOT>\.orchestration\reports\wave1-abd7f23"
+    [string]$OutDir = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")).Path "reports\wave1-abd7f23")
 )
 
 $ErrorActionPreference = "Stop"

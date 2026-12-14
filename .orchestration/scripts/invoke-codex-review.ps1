@@ -1,7 +1,7 @@
 param(
-    [string]$RepoRoot = "<REPO_ROOT>",
+    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path,
     [Parameter(Mandatory = $true)][string]$CandidateSha,
-    [string]$PromptFile = "<REPO_ROOT>\.orchestration\prompts\codex-wave1-review.md",
+    [string]$PromptFile = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")).Path "prompts\codex-wave1-review.md"),
     [Parameter(Mandatory = $true)][string]$OutDir,
     [int]$TimeoutSeconds = 600,
     [switch]$KeepWorktree
