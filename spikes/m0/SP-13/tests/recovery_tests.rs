@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 fn temp_case_dir(name: &str) -> PathBuf {
-    let base = std::env::temp_dir().join("skiff-sp13").join(name);
+    let base = std::env::temp_dir().join(format!("skiff-sp13-{}-{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     base
@@ -143,7 +143,6 @@ fn multi_process_ui_close_exclusive_lock_contention_and_pid_reuse_defense() {
     let _ = unrelated.kill();
     let _ = unrelated.wait();
     let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("skiff-sp13"));
 }
 
 #[test]
@@ -298,13 +297,36 @@ fn real_crash_mid_tx_wal_rollback_single_read_restore_and_reboot() {
         other => panic!("expected SnapshotRequired, got {:?}", other),
     }
 
-    // Single-read verified staging restore (CDX-W3-007)
+    // Single-read verified atomic staging restore (CDX-W3-007 + CDX-W3R2-002):
+    // 1. Failing hash check on an absent target never publishes target_db
     let restored_db = dir.join("restored.sqlite");
     assert!(restore_from_backup(&backup_path, &"0".repeat(64), &restored_db).is_err());
     assert!(!restored_db.exists(), "failed hash check must never publish target DB");
 
+    // 2. Restore over an EXISTING database containing sentinel data -> MoveFileExW replaces atomically
+    {
+        let existing = open_wal_db(&restored_db).unwrap();
+        existing
+            .execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('sentinel', 'prior-db-intact')", [])
+            .unwrap();
+    }
+    // Failed restore over EXISTING target_db MUST keep existing DB 100% intact
+    assert!(restore_from_backup(&backup_path, &"f".repeat(64), &restored_db).is_err());
+    {
+        let still_existing = open_wal_db(&restored_db).unwrap();
+        let val: String = still_existing
+            .query_row("SELECT v FROM meta WHERE k='sentinel'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(val, "prior-db-intact");
+    }
+
+    // Valid restore atomically replaces existing DB with backup state & disables routines
     restore_from_backup(&backup_path, &backup_sha, &restored_db).unwrap();
     let rconn = open_wal_db(&restored_db).unwrap();
+    let sentinel_gone: usize = rconn
+        .query_row("SELECT COUNT(*) FROM meta WHERE k='sentinel'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sentinel_gone, 0, "atomic MoveFileExW must replace prior database contents");
     let (enabled, req_conf): (i64, i64) = rconn
         .query_row(
             "SELECT enabled, requires_user_confirmation FROM routines WHERE routine_id='rout-daily'",
@@ -323,12 +345,11 @@ fn real_crash_mid_tx_wal_rollback_single_read_restore_and_reboot() {
             "exclusive_kernel_lock_contention_winners": 1,
             "separate_ui_exit_runtime_survived": true,
             "real_kill_mid_tx_wal_rollback_ok": true,
-            "single_read_staging_restore_ok": true,
+            "atomic_movefileexw_existing_db_replace_ok": true,
             "unknown_external_side_effect_retry_reset_1_to_0": true,
             "missed_routines_count": missed_routines
         })
     );
 
     let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("skiff-sp13"));
 }

@@ -1,1 +1,1 @@
-{"exclusive_kernel_lock_contention_winners":1,"missed_routines_count":1,"real_kill_mid_tx_wal_rollback_ok":true,"separate_ui_exit_runtime_survived":true,"single_read_staging_restore_ok":true,"unknown_external_side_effect_retry_reset_1_to_0":true}
+{"atomic_movefileexw_existing_db_replace_ok":true,"exclusive_kernel_lock_contention_winners":1,"missed_routines_count":1,"real_kill_mid_tx_wal_rollback_ok":true,"separate_ui_exit_runtime_survived":true,"unknown_external_side_effect_retry_reset_1_to_0":true}

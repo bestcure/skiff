@@ -14,6 +14,8 @@ const state = {
   reconnectCount: 0,
   dedupReplayObserved: false,
   snapshotFallbackCount: 0,
+  isFlushing: false,
+  flushRequested: false,
   hostNotice: "",
 };
 
@@ -252,22 +254,34 @@ async function submitApproval(approvalId, decision) {
 
 async function flushOfflineDrafts() {
   if (state.offlineForced || !state.creds) return;
-  const q = loadDraftQueue();
-  if (q.length === 0) return;
-  const remaining = [];
-  for (const item of q) {
-    try {
-      await sendCommand(item.command_id, "send_message", item.payload);
-      // Re-submit same command_id on retry flag only after first ack to assert host idempotency
-      if (item.verifyDedupRetry) {
-        await sendCommand(item.command_id, "send_message", item.payload);
-      }
-    } catch {
-      remaining.push(item);
-    }
+  if (state.isFlushing) {
+    state.flushRequested = true;
+    return;
   }
-  saveDraftQueue(remaining);
-  await refreshSnapshot();
+  state.isFlushing = true;
+  try {
+    do {
+      state.flushRequested = false;
+      const snapshot = loadDraftQueue();
+      if (snapshot.length === 0) break;
+      for (const item of snapshot) {
+        if (state.offlineForced) break;
+        try {
+          await sendCommand(item.command_id, "send_message", item.payload);
+          if (item.verifyDedupRetry) {
+            await sendCommand(item.command_id, "send_message", item.payload);
+          }
+          // Remove ONLY acknowledged command_id from the LATEST queue so concurrent adds are preserved (CDX-W3R2-001)
+          saveDraftQueue(loadDraftQueue().filter((x) => x.command_id !== item.command_id));
+        } catch {
+          // Leave unacknowledged draft persisted; continue/retry on next reconnect
+        }
+      }
+    } while (state.flushRequested && !state.offlineForced);
+    await refreshSnapshot();
+  } finally {
+    state.isFlushing = false;
+  }
 }
 
 els.hostSelect.addEventListener("change", () => {

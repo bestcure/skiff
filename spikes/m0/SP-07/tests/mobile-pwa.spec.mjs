@@ -108,12 +108,40 @@ test("SP-07 remote-first mobile PWA flow on 390x844 emulation", async ({ page, c
     await expect(page.locator("#conn-status")).toHaveText("Offline");
     await expect(page.locator("#draft-count")).toHaveText("1");
 
-    // Restore network and trigger reconnect/flush (simulates browser online event + WS reconnect)
+    // Restore network and test CDX-W3R2-001 overlapping flush + concurrent new draft preservation:
+    // Draft A's POSTs are delayed 300ms; while A is in-flight, submit Draft B while its transport stays blocked.
     await page.unroute("**/api/commands");
-    await context.setOffline(false);
+    await page.route("**/api/commands", async (route) => {
+      const body = route.request().postDataJSON();
+      const text = body?.payload?.text || "";
+      if (text.includes("Draft B")) {
+        await route.abort("failed");
+        return;
+      }
+      if (text.includes("real transport loss")) {
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      await route.continue();
+    });
+
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.waitForTimeout(100);
+    await page.fill("#msg-input", "Draft B submitted concurrently while A in-flight");
+    await page.click("#send-btn");
+
+    // Wait for A (+ its dedup retry) to finish, then verify localStorage STILL retains unacknowledged Draft B
+    await page.waitForTimeout(800);
+    const rawQueueAfterFlushA = await page.evaluate(() => JSON.parse(localStorage.getItem("skiff_sp07_offline_draft_queue") || "[]"));
+    expect(rawQueueAfterFlushA.length).toBe(1);
+    expect(rawQueueAfterFlushA[0].payload.text).toBe("Draft B submitted concurrently while A in-flight");
+
+    // Now restore network completely and trigger second online flush for Draft B
+    await page.unroute("**/api/commands");
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
     await expect(page.locator("#draft-count")).toHaveText("0");
-    await expect(page.locator(".msg-user")).toHaveCount(2);
+    const rawQueueFinal = await page.evaluate(() => JSON.parse(localStorage.getItem("skiff_sp07_offline_draft_queue") || "[]"));
+    expect(rawQueueFinal.length).toBe(0);
+    await expect(page.locator(".msg-user")).toHaveCount(3);
 
     const diagCheck = await page.evaluate(() => ({
       dedup: window.__skiffMobileState.dedupReplayObserved,

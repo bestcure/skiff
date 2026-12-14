@@ -1,5 +1,115 @@
+   Compiling cfg-if v1.0.5
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling windows-link v0.2.1
+   Compiling bytes v1.12.2
+   Compiling itoa v1.0.19
+   Compiling pin-project-lite v0.2.19
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling parking_lot_core v0.9.12
+   Compiling futures-core v0.3.34
+   Compiling windows-sys v0.61.2
+   Compiling version_check v0.9.5
+   Compiling scopeguard v1.2.0
+   Compiling smallvec v1.16.6
+   Compiling lock_api v0.4.14
+   Compiling zeroize v1.9.2
+   Compiling log v0.4.35
+   Compiling typenum v1.20.1
+   Compiling cc v1.14.0
+   Compiling generic-array v0.14.7
+   Compiling rustls-pki-types v1.16.0
+   Compiling getrandom v0.2.17
+   Compiling serde_core v1.0.230
+   Compiling http v1.6.0
+   Compiling untrusted v0.9.0
+   Compiling futures-sink v0.3.34
+   Compiling zerocopy v0.8.66
+   Compiling getrandom v0.3.4
+   Compiling slab v0.4.12
+   Compiling tracing-core v0.1.37
+   Compiling parking_lot v0.12.5
+   Compiling mio v1.2.6
+   Compiling socket2 v0.6.7
+   Compiling httparse v1.10.1
+   Compiling tracing v0.1.44
+   Compiling rustls v0.23.49
+   Compiling http-body v1.1.0
+   Compiling ring v0.17.14
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling syn v3.0.10
+   Compiling rand_core v0.9.5
+   Compiling once_cell v1.21.4
+   Compiling cpufeatures v0.2.17
+   Compiling thiserror v2.0.21
+   Compiling equivalent v1.0.3
+   Compiling hashbrown v0.17.2
+   Compiling subtle v2.6.1
+   Compiling futures-task v0.3.34
+   Compiling zmij v1.0.23
+   Compiling fnv v1.0.7
+   Compiling tower-service v0.3.3
+   Compiling indexmap v2.15.0
+   Compiling atomic-waker v1.1.2
+   Compiling serde v1.0.230
+   Compiling try-lock v0.2.5
+   Compiling sha1 v0.10.7
+   Compiling want v0.3.2
+   Compiling webpki-roots v1.0.12
+   Compiling futures-channel v0.3.34
+   Compiling num-conv v0.2.2
+   Compiling serde_json v1.0.157
+   Compiling getrandom v0.4.4
+   Compiling powerfmt v0.2.1
+   Compiling percent-encoding v2.3.2
+   Compiling sync_wrapper v1.0.3
+   Compiling time-core v0.1.9
+   Compiling data-encoding v2.11.1
+   Compiling base64 v0.22.1
+   Compiling tower-layer v0.3.3
+   Compiling deranged v0.5.9
+   Compiling httpdate v1.0.3
+   Compiling ppv-lite86 v0.2.21
+   Compiling form_urlencoded v1.2.3
+   Compiling webpki-roots v0.26.11
+   Compiling tokio-macros v2.7.2
+   Compiling futures-macro v0.3.34
+   Compiling thiserror-impl v2.0.21
+   Compiling serde_derive v1.0.230
+   Compiling rustls-webpki v0.103.17
+   Compiling time v0.3.55
+   Compiling http-body-util v0.1.5
+   Compiling mime v0.3.18
+   Compiling rand_chacha v0.9.0
+   Compiling ryu v1.0.23
+   Compiling memchr v2.8.4
+   Compiling tokio v1.54.2
+   Compiling rand v0.9.5
+   Compiling futures-util v0.3.34
+   Compiling yasna v0.5.2
+   Compiling axum-core v0.5.6
+   Compiling pem v3.0.6
+   Compiling serde_path_to_error v0.1.20
+   Compiling matchit v0.8.4
+   Compiling rcgen v0.13.2
+   Compiling uuid v1.29.3
+   Compiling sha2 v0.10.9
+   Compiling serde_urlencoded v0.7.1
+   Compiling tungstenite v0.29.0
+   Compiling tokio-util v0.7.20
+   Compiling tokio-rustls v0.26.6
+   Compiling tower v0.5.3
+   Compiling tokio-tungstenite v0.29.0
+   Compiling h2 v0.4.21
+   Compiling hyper v1.13.1
+   Compiling hyper-util v0.1.22
+   Compiling axum v0.8.9
    Compiling sp06-remote-protocol v0.1.0 (<REPO_ROOT>\spikes\m0\SP-06)
-    Finished `release` profile [optimized] target(s) in 12.86s
+    Finished `release` profile [optimized] target(s) in 51.20s
      Running unittests src\lib.rs (.orchestration\worktrees\wave3\spikes\m0\SP-06\target\release\build\sp06-remote-protocol/1e2df615ac13420f\out\sp06_remote_protocol-1e2df615ac13420f.exe)
 
 running 0 tests
@@ -17,10 +127,10 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 running 3 tests
 test bind_policy_and_tailnet_auth_isolation ... ok
 test one_time_pairing_expiry_replay_rbac_and_revocation_e2e_19 ... ok
-SP06_METRICS_JSON={"backpressure_snapshot_fallback":true,"revocation_ws_close_verified":true,"side_effect_dedup_count":1,"tls_cmd_rtt_ms":2.106}
+SP06_METRICS_JSON={"backpressure_snapshot_fallback":true,"revocation_ws_close_verified":true,"side_effect_dedup_count":1,"tls_cmd_rtt_ms":2.784}
 test deduplication_cursor_snapshot_lease_artifacts_and_backpressure ... ok
 
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.53s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
 
    Doc-tests sp06_remote_protocol
 

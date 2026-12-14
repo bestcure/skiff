@@ -25,7 +25,9 @@ fn main() {
     if args[1] == "--crash-mid-tx" {
         let db_path = PathBuf::from(&args[2]);
         let mut conn = open_wal_db(&db_path).expect("crash worker open db");
-        let tx = conn.transaction().expect("begin tx");
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .expect("begin immediate tx");
         tx.execute("UPDATE runs SET status = 'completed' WHERE run_id = 'run-1'", []).unwrap();
         tx.execute(
             "INSERT INTO message_parts VALUES ('p2-uncommitted', 'run-1', 2, 'Uncommitted mid-crash chunk', 0, 0)",

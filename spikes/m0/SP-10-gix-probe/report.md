@@ -4,7 +4,7 @@
 - **Status**: **Provisional Comparison Complete** (Final Git Engine stack choice remains **`Proposed`** pending M0 ADR approval; Wave 2 `ADR-008` preserved on `spike/m0-wave2`)
 - **Environment**: Windows 11 (`x86_64`), Rust `1.100.1`, `git version 2.52.0.windows.1`, `gix 0.91.0` (`features = ["sha1", "max-performance", "status", "revision", "worktree-mutation"]`, `default-features = false`)
 - **Build Footprint**: Release compile `85,292.5 ms`, Release exe `6,228,992` bytes (~5.94 MiB), `125` unique crates (`493` `cargo tree` lines)
-- **License Audit**: `gix` itself is **`MIT OR Apache-2.0`**; transitive normal dependencies include permissive crates (`MIT`, `Apache-2.0`, `Unlicense`, `CC0-1.0`, `Unicode-3.0`, `Zlib`) plus `MPL-2.0` (`uluru` weak file-copyleft notice in `THIRD_PARTY_NOTICES.md`), avoiding `libgit2`'s `GPLv2-with-linking-exception` review burden.
+- **License Audit**: `gix` itself is **`MIT OR Apache-2.0`**; transitive normal dependencies include permissive crates (`MIT`, `Apache-2.0`, `Unlicense`, `CC0-1.0`, `Unicode-3.0`, `Zlib`) plus `MPL-2.0` (`uluru`, whose weak file-copyleft attribution will be added to `THIRD_PARTY_NOTICES.md` if `gix` is selected at final M0 ADR approval), avoiding `libgit2`'s `GPLv2-with-linking-exception` review burden.
 
 ---
 

@@ -293,7 +293,8 @@ async fn run_concurrent_scheduler_and_governor() -> SchedulerGovernorResult {
                 }
                 maybe_bg = bg_rx.recv(), if bg_open => {
                     match maybe_bg {
-                        Some(BgQueueFrame::Data(_)) => {
+                        Some(BgQueueFrame::Data(id)) => {
+                            let _ = id;
                             bg_delivered_c.fetch_add(1, Ordering::Relaxed);
                             if bg_delivered_c.load(Ordering::Relaxed) % 32 == 0 {
                                 tokio::task::yield_now().await;

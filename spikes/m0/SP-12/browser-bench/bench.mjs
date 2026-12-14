@@ -50,6 +50,8 @@ window.__appendDeltaAndWaitPaint = (txt) => new Promise((resolve) => {
   const t0 = performance.now();
   ITEMS.push({ id: ITEMS.length, role: 'agent', text: txt });
   document.getElementById('spacer').style.height = (ITEMS.length * ROW_H) + 'px';
+  // Scroll viewport to bottom AND update first visible row text so double-rAF measures a genuine visible DOM update
+  sc.scrollTop = Math.max(0, ITEMS.length * ROW_H - 600);
   renderSlice();
   requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - t0)));
 });
@@ -132,6 +134,10 @@ try {
   for (let i = 0; i < 30; i++) {
     const paintMs = await page.evaluate((k) => window.__appendDeltaAndWaitPaint("stream-token-" + k), i);
     streamPaintTimes.push(paintMs);
+  }
+  const visibleLastText = await page.locator(".row").last().textContent();
+  if (!visibleLastText || !visibleLastText.includes("stream-token-29")) {
+    throw new Error(`Expected visible stream row update, got: ${visibleLastText}`);
   }
 
   await page.evaluate(() => window.__mountPreview());

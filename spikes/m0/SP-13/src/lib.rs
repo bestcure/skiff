@@ -8,9 +8,15 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, FILETIME};
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{
+    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+};
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenProcess,
@@ -413,13 +419,31 @@ pub fn create_consistent_backup(src_db: &Path, backup_db: &Path) -> Result<Strin
     Ok(sha256_hex(&bytes))
 }
 
-/// Single-read restore: verifies SHA-256 on the exact in-memory buffer BEFORE opening SQLite,
-/// writes ONLY those verified bytes to an exclusive staging file, disables routines, and publishes atomically (CDX-W3-007).
+/// Single-read atomic restore (`CDX-W3R2-002` + `CDX-W3-007`):
+/// 1. Acquires exclusive per-target `.restore.lock` handle for full restore duration.
+/// 2. Reads & SHA-256 verifies backup bytes ONCE in memory before touching disk.
+/// 3. Writes verified bytes to a unique PID+timestamp staging path, disables routines (`enabled=0`),
+///    checkpoints & cleans exact staging `-wal`/`-shm` sidecars.
+/// 4. Atomically replaces existing or absent `target_db` via Win32 `MoveFileExW` without deleting `target_db` first.
 pub fn restore_from_backup(
     backup_db: &Path,
     expected_sha256: &str,
     target_db: &Path,
 ) -> Result<(), String> {
+    if let Some(parent) = target_db.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    // Serialize concurrent restores via kernel-exclusive restore lock held through publication
+    let lock_path = std::path::PathBuf::from(format!("{}.restore.lock", target_db.display()));
+    let mut lock_opts = OpenOptions::new();
+    lock_opts.read(true).write(true).create(true);
+    #[cfg(windows)]
+    lock_opts.share_mode(0);
+    let _restore_lock = lock_opts
+        .open(&lock_path)
+        .map_err(|e| format!("concurrent restore locked or failed: {e}"))?;
+
     let verified_bytes = std::fs::read(backup_db).map_err(|e| e.to_string())?;
     let actual = sha256_hex(&verified_bytes);
     if actual != expected_sha256 {
@@ -428,10 +452,14 @@ pub fn restore_from_backup(
             expected_sha256, actual
         ));
     }
-    if let Some(parent) = target_db.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let staging = target_db.with_extension("sqlite.staging");
+
+    let pid = unsafe { GetCurrentProcessId() };
+    let staging = std::path::PathBuf::from(format!(
+        "{}.staging.{}.{}",
+        target_db.display(),
+        pid,
+        now_ms()
+    ));
     let _ = std::fs::remove_file(&staging);
     {
         let mut st_opts = OpenOptions::new();
@@ -453,13 +481,40 @@ pub fn restore_from_backup(
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
             .map_err(|e| e.to_string())?;
     }
-    // Remove leftover staging wal/shm before atomic rename
-    let _ = std::fs::remove_file(staging.with_extension("sqlite.staging-wal"));
-    let _ = std::fs::remove_file(staging.with_extension("sqlite.staging-shm"));
-    if target_db.exists() {
-        std::fs::remove_file(target_db).map_err(|e| e.to_string())?;
+
+    // Remove exact staging sidecars (`<staging>-wal`, `<staging>-shm`)
+    let _ = std::fs::remove_file(format!("{}-wal", staging.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", staging.display()));
+
+    // Remove stale target sidecars if any before atomic replace (target main file is NEVER removed upfront)
+    let _ = std::fs::remove_file(format!("{}-wal", target_db.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", target_db.display()));
+
+    #[cfg(windows)]
+    {
+        let src_w: Vec<u16> = staging.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dst_w: Vec<u16> = target_db.as_os_str().encode_wide().chain(Some(0)).collect();
+        let ok = unsafe {
+            MoveFileExW(
+                src_w.as_ptr(),
+                dst_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = std::fs::remove_file(&staging);
+            return Err(format!("Atomic MoveFileExW restore publication failed: {err}"));
+        }
     }
-    std::fs::rename(&staging, target_db).map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(&staging, target_db).map_err(|e| {
+            let _ = std::fs::remove_file(&staging);
+            e.to_string()
+        })?;
+    }
+
     Ok(())
 }
 

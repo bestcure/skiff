@@ -1,23 +1,141 @@
 === SP-12 RELEASE BUILD ===
+   Compiling cfg-if v1.0.5
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling bytes v1.12.2
+   Compiling windows-link v0.2.1
+   Compiling itoa v1.0.19
+   Compiling pin-project-lite v0.2.19
+   Compiling shlex v2.0.1
+   Compiling parking_lot_core v0.9.12
+   Compiling find-msvc-tools v0.1.18
+   Compiling smallvec v1.16.6
+   Compiling windows-sys v0.61.2
+   Compiling futures-core v0.3.34
+   Compiling scopeguard v1.2.0
+   Compiling version_check v0.9.5
+   Compiling lock_api v0.4.14
+   Compiling zeroize v1.9.2
+   Compiling log v0.4.35
+   Compiling typenum v1.20.1
+   Compiling getrandom v0.2.17
+   Compiling generic-array v0.14.7
+   Compiling cc v1.14.0
+   Compiling rustls-pki-types v1.16.0
+   Compiling getrandom v0.3.4
+   Compiling http v1.6.0
+   Compiling zerocopy v0.8.66
+   Compiling futures-sink v0.3.34
+   Compiling libc v0.2.191
+   Compiling untrusted v0.9.0
+   Compiling serde_core v1.0.230
+   Compiling slab v0.4.12
+   Compiling parking_lot v0.12.5
+   Compiling httparse v1.10.1
+   Compiling tracing-core v0.1.37
+   Compiling socket2 v0.6.7
+   Compiling mio v1.2.6
+   Compiling ring v0.17.14
+   Compiling rustls v0.23.49
+   Compiling syn v3.0.10
+   Compiling rand_core v0.9.5
+   Compiling tracing v0.1.44
+   Compiling http-body v1.1.0
+   Compiling thiserror v2.0.21
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling hashbrown v0.17.2
+   Compiling digest v0.10.7
+   Compiling equivalent v1.0.3
+   Compiling subtle v2.6.1
+   Compiling cpufeatures v0.2.17
+   Compiling once_cell v1.21.4
+   Compiling try-lock v0.2.5
+   Compiling serde v1.0.230
+   Compiling zmij v1.0.23
+   Compiling tower-service v0.3.3
+   Compiling fnv v1.0.7
+   Compiling indexmap v2.15.0
+   Compiling autocfg v1.5.1
+   Compiling futures-task v0.3.34
+   Compiling atomic-waker v1.1.2
+   Compiling winapi v0.3.9
+   Compiling want v0.3.2
+   Compiling sha1 v0.10.7
+   Compiling syn v2.0.119
+   Compiling memoffset v0.6.5
+   Compiling webpki-roots v1.0.12
+   Compiling futures-channel v0.3.34
+   Compiling base64 v0.22.1
+   Compiling getrandom v0.4.4
+   Compiling tower-layer v0.3.3
+   Compiling httpdate v1.0.3
+   Compiling data-encoding v2.11.1
+   Compiling percent-encoding v2.3.2
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling powerfmt v0.2.1
+   Compiling thiserror v1.0.69
+   Compiling num-conv v0.2.2
+   Compiling time-core v0.1.9
+   Compiling serde_json v1.0.157
+   Compiling deranged v0.5.9
+   Compiling sync_wrapper v1.0.3
+   Compiling form_urlencoded v1.2.3
+   Compiling ppv-lite86 v0.2.21
+   Compiling tokio-macros v2.7.2
+   Compiling thiserror-impl v2.0.21
+   Compiling rustls-webpki v0.103.17
+   Compiling futures-macro v0.3.34
+   Compiling serde_derive v1.0.230
+   Compiling time v0.3.55
+   Compiling thiserror-impl v1.0.69
+   Compiling rand_chacha v0.9.0
+   Compiling webpki-roots v0.26.11
+   Compiling tokio v1.54.2
+   Compiling rand v0.9.5
+   Compiling futures-util v0.3.34
+   Compiling http-body-util v0.1.5
+   Compiling serial-core v0.4.0
+   Compiling winreg v0.10.1
+   Compiling mime v0.3.18
+   Compiling memchr v2.8.4
+   Compiling ryu v1.0.23
+   Compiling anyhow v1.0.105
+   Compiling axum-core v0.5.6
+   Compiling serial-windows v0.4.0
+   Compiling yasna v0.5.2
+   Compiling pem v3.0.6
+   Compiling serde_path_to_error v0.1.20
+   Compiling bitflags v1.3.2
+   Compiling pin-utils v0.1.1
+   Compiling matchit v0.8.4
+   Compiling lazy_static v1.5.1
+   Compiling shared_library v0.1.9
+   Compiling nix v0.25.1
+   Compiling rcgen v0.13.2
+   Compiling windows-targets v0.52.6
+   Compiling uuid v1.29.3
+   Compiling filedescriptor v0.8.3
+   Compiling serial v0.4.0
+   Compiling serde_urlencoded v0.7.1
+   Compiling sha2 v0.10.9
+   Compiling shell-words v1.1.1
+   Compiling downcast-rs v1.2.1
+   Compiling portable-pty v0.8.1
+   Compiling windows-sys v0.59.0
+   Compiling tungstenite v0.29.0
+   Compiling tokio-util v0.7.20
+   Compiling tokio-rustls v0.26.6
+   Compiling tower v0.5.3
+   Compiling tokio-tungstenite v0.29.0
+   Compiling h2 v0.4.21
+   Compiling hyper v1.13.1
+   Compiling hyper-util v0.1.22
+   Compiling axum v0.8.9
+   Compiling sp06-remote-protocol v0.1.0 (<REPO_ROOT>\spikes\m0\SP-06)
    Compiling sp12-perf-bench v0.1.0 (<REPO_ROOT>\spikes\m0\SP-12)
-warning: field `0` is never read
-   --> src\main.rs:259:10
-    |
-259 |     Data(usize),
-    |     ---- ^^^^^
-    |     |
-    |     field in this variant
-    |
-    = note: `BgQueueFrame` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
-    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
-help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
-    |
-259 -     Data(usize),
-259 +     Data(()),
-    |
-
-warning: `sp12-perf-bench` (bin "sp12-perf-bench") generated 1 warning
-    Finished `release` profile [optimized] target(s) in 10.79s
+    Finished `release` profile [optimized] target(s) in 1m 03s
 
 === RUST BENCHMARK JSON ===
 {
@@ -31,47 +149,47 @@ warning: `sp12-perf-bench` (bin "sp12-perf-bench") generated 1 warning
     "warm_startup_ms": 500
   },
   "runtime_idle_sp06_host": {
-    "working_set_mb": 6.926,
-    "private_bytes_mb": 1.871,
+    "working_set_mb": 6.957,
+    "private_bytes_mb": 1.91,
     "cpu_pct_over_window": 0.0
   },
   "multi_pty_4_concurrent": {
     "pty_count": 4,
     "runtime_before_mb": {
-      "working_set_mb": 8.996,
-      "private_bytes_mb": 2.477,
+      "working_set_mb": 9.043,
+      "private_bytes_mb": 2.543,
       "cpu_pct_over_window": 0.0
     },
     "runtime_during_4_ptys_mb": {
-      "working_set_mb": 9.801,
-      "private_bytes_mb": 3.02,
+      "working_set_mb": 9.652,
+      "private_bytes_mb": 2.699,
       "cpu_pct_over_window": 0.0
     },
-    "runtime_delta_private_mb": 0.543,
-    "pty_children_working_set_total_mb": 30.168,
-    "pty_children_private_total_mb": 27.617,
+    "runtime_delta_private_mb": 0.156,
+    "pty_children_working_set_total_mb": 30.288,
+    "pty_children_private_total_mb": 29.668,
     "pty_children_verified_alive": 4,
     "runtime_after_close_mb": {
-      "working_set_mb": 9.738,
-      "private_bytes_mb": 2.832,
+      "working_set_mb": 9.59,
+      "private_bytes_mb": 2.512,
       "cpu_pct_over_window": 0.0
     },
-    "pty_setup_total_ms": 132.219
+    "pty_setup_total_ms": 97.992
   },
   "scheduler_backpressure_governor": {
     "bounded_capacity": 256,
     "background_flood_sent": 20000,
-    "background_delivered_to_consumer": 1440,
-    "explicit_drops_counted": 18560,
+    "background_delivered_to_consumer": 2005,
+    "explicit_drops_counted": 17995,
     "consumer_received_truncation_marker": true,
-    "marker_reported_dropped_count": 18560,
+    "marker_reported_dropped_count": 17995,
     "critical_slot_reserved_and_dispatched": 100,
     "critical_concurrent_dispatch_latency": {
       "samples": 100,
       "p50_ms": 0.0,
-      "p95_ms": 0.0,
-      "p99_ms": 0.002,
-      "max_ms": 0.017
+      "p95_ms": 0.001,
+      "p99_ms": 0.001,
+      "max_ms": 0.028
     },
     "governor_normal_peak_workers": 4,
     "governor_high_throttled_peak_workers": 1,
@@ -85,35 +203,35 @@ warning: `sp12-perf-bench` (bin "sp12-perf-bench") generated 1 warning
     "direct_ade_in_process_handler": {
       "samples": 20,
       "p50_ms": 0.018,
-      "p95_ms": 0.033,
-      "p99_ms": 0.121,
-      "max_ms": 0.121
+      "p95_ms": 0.032,
+      "p99_ms": 0.113,
+      "max_ms": 0.113
     },
     "loopback_e2e_https_command": {
       "samples": 20,
-      "p50_ms": 3.177,
-      "p95_ms": 4.231,
-      "p99_ms": 14.767,
-      "max_ms": 14.767
+      "p50_ms": 2.158,
+      "p95_ms": 2.652,
+      "p99_ms": 3.874,
+      "max_ms": 3.874
     },
     "injected_60ms_relay_e2e_https_command": {
       "samples": 20,
-      "p50_ms": 77.812,
-      "p95_ms": 80.565,
-      "p99_ms": 93.055,
-      "max_ms": 93.055
+      "p50_ms": 77.342,
+      "p95_ms": 78.53,
+      "p99_ms": 79.512,
+      "max_ms": 79.512
     }
   },
   "short_churn_soak": {
-    "duration_secs": 15,
-    "total_events_processed": 1910000,
-    "joinset_tasks_spawned": 3820,
-    "joinset_tasks_joined": 3820,
+    "duration_secs": 10,
+    "total_events_processed": 1276000,
+    "joinset_tasks_spawned": 2552,
+    "joinset_tasks_joined": 2552,
     "orphan_tasks_remaining": 0,
-    "t0_private_mb": 2.832,
-    "mid_private_mb": 2.785,
-    "end_private_mb": 2.785,
-    "delta_end_minus_t0_mb": -0.047,
+    "t0_private_mb": 2.512,
+    "mid_private_mb": 2.512,
+    "end_private_mb": 2.469,
+    "delta_end_minus_t0_mb": -0.043,
     "note": "Short spike churn soak using JoinSet task tracking; 24h mixed / 72h runtime soak deferred to M10."
   }
 }
@@ -122,32 +240,32 @@ warning: `sp12-perf-bench` (bin "sp12-perf-bench") generated 1 warning
 {
   "desktop_browser_process_tree_idle_lazy_preview": {
     "process_count": 15,
-    "total_working_set_mb": 835.461
+    "total_working_set_mb": 827.57
   },
   "virtualized_10k_rendered_dom_rows_capped_window": 22,
   "virtualized_10k_double_raf_paint_latency": {
     "samples": 15,
-    "p50_ms": 30.4,
-    "p95_ms": 31,
-    "p99_ms": 31.1,
-    "max_ms": 31.1
+    "p50_ms": 31.2,
+    "p95_ms": 31.8,
+    "p99_ms": 31.9,
+    "max_ms": 31.9
   },
   "stream_delta_double_raf_paint_latency": {
     "samples": 30,
-    "p50_ms": 30.4,
-    "p95_ms": 31.1,
-    "p99_ms": 31.2,
-    "max_ms": 31.2
+    "p50_ms": 30.7,
+    "p95_ms": 31.5,
+    "p99_ms": 31.5,
+    "max_ms": 31.5
   },
   "preview_pane_active_memory": {
     "process_count": 17,
-    "total_working_set_mb": 917.766
+    "total_working_set_mb": 914.484
   },
   "preview_pane_suspended_memory": {
     "process_count": 17,
-    "total_working_set_mb": 918.176
+    "total_working_set_mb": 914.758
   },
-  "delta_preview_active_minus_idle_mb": 82.305,
-  "delta_suspended_minus_active_mb": 0.41,
+  "delta_preview_active_minus_idle_mb": 86.914,
+  "delta_suspended_minus_active_mb": 0.274,
   "measurement_note": "Working set across process tree overlaps shared pages; double-rAF includes 2 display vsync ticks (~16-33ms on 60Hz compositor)"
 }

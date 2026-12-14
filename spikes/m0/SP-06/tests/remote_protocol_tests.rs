@@ -198,7 +198,9 @@ async fn bind_policy_and_tailnet_auth_isolation() {
         .unwrap();
     let fp = &srv.cert_fingerprint_sha256;
 
-    // 0. Over-the-wire cryptographic signature verification: rogue peer presenting copied public cert signed by wrong private key MUST fail TLS handshake
+    // 0. Over-the-wire TLS handshake signature verification (`CDX-W3R2-003` + `CLD-W3R2-001`):
+    //    Connect via TlsConnector directly (not wss_connect) and assert cryptographic BadSignature failure,
+    //    plus verify matching-key control succeeds on srv.addr.
     let rogue_key_pair = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     #[allow(deprecated)]
     let wrong_signing_key = rustls::crypto::ring::sign::any_supported_type(
@@ -221,12 +223,24 @@ async fn bind_policy_and_tailnet_auth_isolation() {
             let _ = rogue_acceptor.accept(sock).await;
         }
     });
-    let rogue_res = wss_connect(rogue_addr, fp, "/ws", Some("ignored")).await;
+    let rogue_tcp = TcpStream::connect(rogue_addr).await.unwrap();
+    let rogue_tls_err = tls_connector_for(fp.to_string())
+        .connect(ServerName::try_from("localhost").unwrap(), rogue_tcp)
+        .await
+        .expect_err("rogue TLS server presenting copied cert with wrong private key MUST fail TLS handshake");
+    let rogue_err_msg = format!("{rogue_tls_err:?}");
     assert!(
-        rogue_res.is_err(),
-        "rogue TLS server presenting pinned cert without private key possession MUST fail handshake"
+        rogue_err_msg.contains("BadSignature") || rogue_err_msg.contains("Signature"),
+        "expected cryptographic BadSignature failure from TlsConnector, got: {rogue_err_msg}"
     );
     rogue_task.abort();
+
+    // Control check: matching keypair on genuine server passes TlsConnector::connect cleanly
+    let ctrl_tcp = TcpStream::connect(srv.addr).await.unwrap();
+    tls_connector_for(fp.to_string())
+        .connect(ServerName::try_from("localhost").unwrap(), ctrl_tcp)
+        .await
+        .expect("matching keypair control handshake must succeed");
 
     // 1. Tailnet peer headers WITHOUT Skiff device token MUST fail with 401
     let (st, _) = https_request(
