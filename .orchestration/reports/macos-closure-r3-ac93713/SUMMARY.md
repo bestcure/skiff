@@ -1,0 +1,31 @@
+# M0 macOS Platform Closure — Round 3 Final Summary (`49d041e` / pre-author-cleanup `ac93713`)
+
+- **Final Public Candidate SHAs (`spike/m0-wave1..4`, identical Tree SHAs to verified R3 commits)**:
+  - `spike/m0-wave1` code tip: `2d5a5fb4c175200b4c240be2be7cf115c0775401` (pre-author-cleanup `c99446f`, Tree `790172b893bb83a2ab590c63f93d9bc6fafe9d9e`)
+  - `spike/m0-wave2`: `33d7eccc16a43d7ea5f9e999274e9d7ce4bffcba` (pre-author-cleanup `88c2390`, Tree `01367f4a96e9f0e786403ed6889b7eff01b93751`)
+  - `spike/m0-wave3`: `9b3aaad0c13877a3715c4bcbd504cfb1d31cdf9d` (pre-author-cleanup `5cc6e61`, Tree `25b381c6041b3b81e6c1be9e06b93bccff686dce`)
+  - `spike/m0-wave4`: `49d041e6ac3016b32d957af53791e71ae1ca5759` (pre-author-cleanup `ac93713`, Tree `2be63f878e79a999d2763403ca92dc7bfb92440e`)
+
+## 1. Independent Verdicts (Verbatim — Cap 3/3 Reached)
+- **Codex Round 3 (`-s read-only`)**: **`PASS_WITH_CONSTRAINTS`** (`0` new Blocking findings; `CDX-MAC3-001` Low/Non-Blocking test coverage note) — [`codex/raw-report.md`](codex/raw-report.md)
+- **Claude Code Round 3 (`dontAsk`)**: **`PASS_WITH_CONSTRAINTS`** (`0` Blocking findings; Windows + WSL Linux PTY session kill model + LF + kit regressions ALL passed with `0` warnings; `CLD-MAC3-001..005` Non-Blocking product-hardening items deferred) — [`claude/raw-report.md`](claude/raw-report.md)
+- **Physical MacBook Execution Status**: **`Blocked / Pending Physical MacBook`** *(Neither Windows Release tests nor WSL Linux PTY modeling substitute for Apple Silicon macOS compilation and runtime execution).*
+
+## 2. Remediated Findings Matrix (`R1`–`R3`)
+
+| Track / Spike | MacBook Run 1 Failure | Implemented Fix & Verification Scope | Final R3 Status |
+|---|---|---|---|
+| **Track A (`SP-01`)** | `4/6`: `query_process_start_time_100ns` & `flock` stubbed on Unix | `libc::proc_pidinfo(PROC_PIDTBSDINFO)` w/ `SZOMB=5`, canonical parent lock path, `libc::flock` + `IN_PROCESS_RUNTIME_LOCKS`, atomic `0o600`, `O_NOFOLLOW` + checked `fchmod(fd, 0o600)` | `[Windows Executed]` `8/8` (`0` warn); macOS POSIX `[Static Inspected]` / `[Pending Physical MacBook]` |
+| **Track A (`SP-05`)** | `11/12`: `/var` vs `/private/var` mismatch before DB file creation + missing `flock` | Canonical parent lock derivation before DB creation, reject existing/dangling DB leaf symlinks (`symlink_metadata`), `libc::flock` + `O_NOFOLLOW` + `fchmod(0o600)`, Unix cross-process alias/crash assertions | `[Windows Executed]` `12/12` (`0` warn, R2); macOS POSIX `[Static Inspected]` / `[Pending Physical MacBook]` |
+| **Track A (`SP-13`)** | `4/5`: fixed `350ms` sleep racer flake + `kill(0)`/`create_time=0` | `libc::proc_pidinfo(PROC_PIDTBSDINFO)` w/ `SZOMB`, canonical lock path + `IN_PROCESS_SP13_LOCKS` + `O_NOFOLLOW` + `fchmod(0o600)`, `8s` bounded poll in contention test (`CLD-W3R6-001` untouched) | `[Windows Executed]` `5/5` (`0` warn, R2); macOS POSIX `[Static Inspected]` / `[Pending Physical MacBook]` |
+| **Track B (`SP-02`, `SP-09`)** | `[ERR_PNPM_IGNORED_BUILDS] esbuild@0.25.12` on `pnpm 11.0.8` | Added project-local `pnpm-workspace.yaml` (`packages: ['.']`, `allowBuilds: { esbuild: true }`) in `SP-02` & `SP-09`; zero lockfile mutation, global pnpm untouched | `[Windows Executed]` `pnpm install --frozen-lockfile && pnpm build` + Cargo check (`pnpm 10.33.0`, R2); `pnpm 11.0.8` `[Pending Physical MacBook]` |
+| **Track C (`SP-04`)** | `E0432`: unconditional `PaneJobObject` import | Gated Windows `PaneJobObject` & ConPTY tests under `#[cfg(windows)]`; implemented `PosixProcessGroup` tracking `(pgid, sid)`, fail-closed `from_child_pid` (no `ESRCH` fallback), session-wide `proc_listallpids`/`getsid` + `-pgid` `SIGTERM -> 150ms -> SIGKILL`, `Drop for PtyHostManager`, and `#[cfg(unix)] mod posix_pty_tests` | `[Windows Executed]` `6/6` (`0` warn); `[WSL Linux Model]` **10/10** non-`setsid` cases `0` survivors; macOS `[Pending Physical MacBook]` |
+| **Track D (`SP-12`)** | `E0425`: missing `sample_process_by_pid` on macOS | Implemented `#[cfg(target_os = "macos")] sample_process_by_pid` using `libc::mach_timebase_info` + `libc::proc_pid_rusage(RUSAGE_INFO_V4)`; fail-closed `Result` + fail-closed child aggregation (`Option<f64>`, exit `1`); semantic separation (`working_set`/`private_bytes` vs `resident_size`/`phys_footprint`); `/bin/sh` Unix PTY bench; `50MB`/`200MB`/`1.5s`/`500ms` targets unchanged | `[Windows Executed]` `--soak-secs 3` exit `0` (`0` warn, `pty_children_sampled: 4`, R2); macOS sampler `[Static Inspected]` / `[Pending Physical MacBook]` |
+| **Kit (`SP-14`)** | Missing selective rerun / cache reuse / overwrote results | Upgraded `run-macbook-wave4.sh` (`--all`, `--spike`, `--failed-only` incl. `ENV_FAIL`, `--from-dir`, `--live-probe-only`, `--prereqs-only`, `--dry-run`), shared `CARGO_TARGET_DIR`, timestamped non-overwriting `$OUT_BASE/run-*` & populated `OUT_DIR` nesting, immutable SHA worktree binding, `COMPILE_FAIL`/`TEST_FAIL`/`ENV_FAIL` classification, bash 3.2 safe arrays, `.gitattributes` `*.sh eol=lf` | `[Windows Executed]` `SP-14` `5/5` (`0` warn), `test-kit-sanitizer.sh` Sections 1–7 `SP14_KIT_SANITIZER_ALL_PASS`, LF `0` CR; bash 3.2 / macOS `[Pending Physical MacBook]` |
+
+## 3. Preserved Residual Boundaries & Deferred Hardening
+- **`SP-08`**: Formal `SP-08` stays **`REWORK_REQUIRED`**; real-agent `L2`/`L3` isolation = `Not Verified`; unattended `Autonomous`/`Custom` = `Denied`.
+- **`CLD-W3R6-001`**: Remains **OPEN** (`SP-13` absent-target restore omits orphan `-journal`). `SP-13` restore remains excluded from `SP-14` runtime integration.
+- **`CDX-W4R5-001`**: Remains **OPEN** (`SP-14` live event broadcast after DB mutex release -> `M1 Outbox`).
+- **Non-Blocking Deferrals (`R3` -> `M1`)**: `CDX-MAC3-001` (`latest.txt` positive-write kit test), `CLD-MAC3-001..005` (`setsid`-detached child escape vs M1 OS sandbox, post-SIGKILL exit check, post-reap PID reuse on late `terminate_all`, bash 3.2 process substitution in `test-kit-sanitizer.sh`, atomic `create_new` lock JSON write in `SP-01`).
+- **Baseline Decision History**: Round 1 [`macos-closure-acc8440`](../macos-closure-acc8440/SUMMARY.md) · Round 2 [`macos-closure-r2-b76bea1`](../macos-closure-r2-b76bea1/SUMMARY.md) · All ADRs (`ADR-001..014`) remain **`Proposed`** · Wave 5 remains **`Locked`** · M1 remains **`Not Started`**.

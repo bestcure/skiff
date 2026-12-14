@@ -1,8 +1,12 @@
 # Skiff — Current Approved Task Scope
 
-## Current Status: Option A Final M0 Focused Remediation Completed (`SP-13` R6 `99f01f2`, `SP-14` R5 `52bce20`); Ready for Physical Device Execution with Known Residual Boundaries
+## Current Status: M0 macOS Platform Closure Complete (`R3`: `2d5a5fb`/`33d7ecc`/`9b3aaad`/`49d041e`, identical Tree SHAs to verified `c99446f`/`88c2390`/`5cc6e61`/`ac93713`); **`Awaiting Physical MacBook Re-execution`** + Preserved Wave 3/4 Residual Blockers
 
 ### Completed Scope
+0. **M0 macOS Platform Closure (`R1`–`R3`, `2d5a5fb`/`33d7ecc`/`9b3aaad`/`49d041e`)**:
+   - Remediated all 7 MacBook Run 1 failures across Track A (`SP-01`/`SP-05`/`SP-13` `proc_pidinfo`, canonical parent paths, leaf symlink DB rejection, `flock`+`O_NOFOLLOW`+`fchmod(0o600)`, `8s` poll), Track B (`SP-02`/`SP-09` `pnpm-workspace.yaml` `allowBuilds: { esbuild: true }`), Track C (`SP-04` Windows `cfg` gating + `PosixProcessGroup` session-wide `(pgid, sid)` `SIGTERM -> SIGKILL` + `Drop for PtyHostManager` + `posix_pty_tests`), Track D (`SP-12` macOS `proc_pid_rusage(RUSAGE_INFO_V4)`/`mach_timebase_info`, fail-closed `Result`/child totals, metric semantic split, `/bin/sh`), and Kit (`run-macbook-wave4.sh` `--spike`/`--failed-only`/`--live-probe-only`/`--dry-run`, shared `CARGO_TARGET_DIR`, non-overwriting dirs, failure classification, `.gitattributes` LF).
+   - Round 3 Independent Verification (`Cap 3/3`): **Codex R3 `PASS_WITH_CONSTRAINTS`** (`0` Blocking) & **Claude Code R3 `PASS_WITH_CONSTRAINTS`** (`0` Blocking; Windows Release tests + `test-kit-sanitizer.sh` + LF + WSL PTY session model `10/10` passed; see [`macos-closure-r3-ac93713/SUMMARY.md`](.orchestration/reports/macos-closure-r3-ac93713/SUMMARY.md) and [`macos-physical-verification-report.md`](docs/verification/macos-physical-verification-report.md)).
+   - Live Windows Host daemon remains untouched (`SP-14` pair state preserved); Apple Silicon runtime stays `Blocked / Awaiting Physical MacBook Re-execution`.
 1. **Wave 3 Conditional Acceptance & Governance (`DEC-004`)**:
    - Conditionally accepted `SP-06`, `SP-07` (Desktop Emulation only), `SP-12`, `SP-08-security-probe`, `SP-10-gix-probe` on `f9d06f8c1f50bee1f4830b4b714e263e46a0d945`.
    - Designated **`gix` + Git CLI Hybrid Engine** as provisional primary Git candidate (`uluru` `MPL-2.0` attribution in `THIRD_PARTY_NOTICES.md`; `ADR-008` `Proposed` until Wave 5; Wave 2 `git2` benchmarks preserved).
