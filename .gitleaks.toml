@@ -1,0 +1,14 @@
+title = "Skiff Repository Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Allowlist verified synthetic SP-03 fixture hashes and nonces (no live credentials)"
+paths = [
+  '''spikes/m0/SP-03/.*'''
+]
+regexes = [
+  '''1a6e05dbad5e8691d2b990a1165d29e7c229d9df6bc983b0e2ea4d86667981ea''',
+  '''SKIFF_NONCE_(7319|8420|9531)\.?'''
+]

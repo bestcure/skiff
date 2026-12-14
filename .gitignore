@@ -20,8 +20,18 @@ dist/
 # Temp & Spike working dirs (keep report.md and raw/**)
 *.tmp
 *.log
+*.bundle
 spikes/**/tmp/
-!spikes/**/raw/*.log
+test-results/
+!spikes/**/raw/**/*.log
+
+# Orchestration worktrees & raw agent event/stream transcripts (keep SUMMARY.md & raw-report.md)
+.orchestration/worktrees/
+!.orchestration/reports/**/*.log
+.orchestration/reports/**/raw-events.jsonl
+.orchestration/reports/**/raw-stream.jsonl
+.orchestration/reports/**/raw-stderr.log
+*.local-original.md
 
 # Secrets & OS junk
 .env
@@ -31,3 +41,6 @@ spikes/**/tmp/
 *.pfx
 .DS_Store
 Thumbs.db
+
+# Original concept UI PNGs (excluded from public repo; preserved offline outside repo)
+SKIFF_FINAL_DESIGN/references/*.png
