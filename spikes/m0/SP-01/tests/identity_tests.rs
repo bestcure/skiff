@@ -213,3 +213,43 @@ fn detached_launcher_closes_caller_stdout_pipe_while_daemon_runs() {
         .expect("shutdown detached runtime");
     assert!(client_status.success(), "client --shutdown must succeed against surviving daemon");
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_lock_file_has_0600_mode_and_alias_exclusion() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base_dir = std::env::temp_dir().join(format!("skiff_sp01_unix_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let real_dir = base_dir.join("real");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    let link_dir = base_dir.join("link");
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+    let real_lock = real_dir.join("runtime.lock.json");
+    let alias_lock = link_dir.join("runtime.lock.json");
+
+    let rec = RuntimeLockRecord {
+        pid: std::process::id(),
+        process_start_time_100ns: 1,
+        runtime_instance_id: "01900000-0000-7000-8000-000000000099".to_string(),
+        ipc_addr: "127.0.0.1:45099".to_string(),
+        auth_token: "secret-unix-token".to_string(),
+        started_at_epoch_ms: 1,
+    };
+    write_lock_atomic(&real_lock, &rec).unwrap();
+    let mode = std::fs::metadata(&real_lock).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "lock file permissions must be 0o600, got {:o}", mode);
+
+    let guard = ExclusiveRuntimeLock::try_acquire(&real_lock).expect("primary exclusive lock");
+    let excl_mode = std::fs::metadata(guard.path()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(excl_mode, 0o600, "exclusivelock permissions must be 0o600, got {:o}", excl_mode);
+    match ExclusiveRuntimeLock::try_acquire(&alias_lock) {
+        Err(ExclusiveLockError::AlreadyLocked) => {}
+        Ok(_) => panic!("symlink alias lock acquisition must fail while primary lock is held"),
+        Err(ExclusiveLockError::Io(e)) => panic!("unexpected io error: {}", e),
+    }
+    drop(guard);
+    let _guard2 = ExclusiveRuntimeLock::try_acquire(&alias_lock).expect("lock succeeds after drop");
+    let _ = std::fs::remove_dir_all(&base_dir);
+}

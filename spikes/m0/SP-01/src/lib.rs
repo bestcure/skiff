@@ -140,6 +140,11 @@ impl EventLog {
     }
 }
 
+#[cfg(unix)]
+static IN_PROCESS_RUNTIME_LOCKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::OnceLock::new();
+
 #[derive(Debug)]
 pub enum ExclusiveLockError {
     AlreadyLocked,
@@ -151,19 +156,37 @@ pub struct ExclusiveRuntimeLock {
     path: PathBuf,
 }
 
+fn canonical_exclusive_lock_path(lock_path: &Path) -> io::Result<PathBuf> {
+    let parent = match lock_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent)?;
+    let canon_parent = fs::canonicalize(parent)?;
+    let file_name = lock_path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "runtime lock path must include a file name",
+        )
+    })?;
+    let mut lock_name = file_name.to_os_string();
+    lock_name.push(".exclusivelock");
+    Ok(canon_parent.join(lock_name))
+}
+
 impl ExclusiveRuntimeLock {
     pub fn try_acquire(lock_path: &Path) -> Result<Self, ExclusiveLockError> {
-        let exclusive_path = PathBuf::from(format!("{}.exclusivelock", lock_path.display()));
-        if let Some(parent) = exclusive_path.parent() {
-            fs::create_dir_all(parent).map_err(ExclusiveLockError::Io)?;
+        let exclusive_path =
+            canonical_exclusive_lock_path(lock_path).map_err(ExclusiveLockError::Io)?;
+        #[allow(unused_mut)]
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&exclusive_path)
-            .map_err(ExclusiveLockError::Io)?;
+        let file = opts.open(&exclusive_path).map_err(ExclusiveLockError::Io)?;
 
         #[cfg(windows)]
         {
@@ -195,6 +218,43 @@ impl ExclusiveRuntimeLock {
             }
         }
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+
+            let set = IN_PROCESS_RUNTIME_LOCKS
+                .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+            {
+                let mut guard = set.lock().map_err(|_| {
+                    ExclusiveLockError::Io(io::Error::new(
+                        io::ErrorKind::Other,
+                        "in-process runtime lock registry poisoned",
+                    ))
+                })?;
+                if guard.contains(&exclusive_path) {
+                    return Err(ExclusiveLockError::AlreadyLocked);
+                }
+                guard.insert(exclusive_path.clone());
+            }
+
+            let fd = file.as_raw_fd();
+            let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+            if rc != 0 {
+                let err = io::Error::last_os_error();
+                if let Ok(mut guard) = set.lock() {
+                    guard.remove(&exclusive_path);
+                }
+                if err.kind() == io::ErrorKind::WouldBlock
+                    || matches!(err.raw_os_error(), Some(c) if c == libc::EWOULDBLOCK || c == libc::EAGAIN)
+                {
+                    return Err(ExclusiveLockError::AlreadyLocked);
+                }
+                return Err(ExclusiveLockError::Io(err));
+            }
+
+            let _ = apply_user_only_acl(&exclusive_path);
+        }
+
         Ok(Self {
             _file: file,
             path: exclusive_path,
@@ -203,6 +263,17 @@ impl ExclusiveRuntimeLock {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ExclusiveRuntimeLock {
+    fn drop(&mut self) {
+        if let Some(set) = IN_PROCESS_RUNTIME_LOCKS.get() {
+            if let Ok(mut guard) = set.lock() {
+                guard.remove(&self.path);
+            }
+        }
     }
 }
 
@@ -422,7 +493,26 @@ pub fn read_file_sddl(path: &Path) -> io::Result<String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn write_file_with_user_only_dacl(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
+    apply_user_only_acl(path)?;
+    Ok(())
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn write_file_with_user_only_dacl(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
@@ -434,7 +524,13 @@ pub fn write_file_with_user_only_dacl(path: &Path, bytes: &[u8]) -> io::Result<(
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn apply_user_only_acl(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn apply_user_only_acl(_path: &Path) -> io::Result<()> {
     Ok(())
 }
@@ -483,7 +579,40 @@ pub fn query_process_start_time_100ns(pid: u32) -> io::Result<Option<u64>> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn query_process_start_time_100ns(pid: u32) -> io::Result<Option<u64>> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return Ok(None);
+    }
+    const SZOMB: u32 = 5;
+    unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let expected_size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let ret = libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            expected_size,
+        );
+        if ret <= 0 {
+            let err = io::Error::last_os_error();
+            if matches!(err.raw_os_error(), Some(libc::ESRCH) | Some(libc::EINVAL)) {
+                return Ok(None);
+            }
+            return Err(err);
+        }
+        if ret < expected_size || info.pbi_status == SZOMB {
+            return Ok(None);
+        }
+        let start_100ns = (info.pbi_start_tvsec as u64)
+            .saturating_mul(10_000_000)
+            .saturating_add((info.pbi_start_tvusec as u64).saturating_mul(10));
+        Ok(Some(start_100ns))
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn query_process_start_time_100ns(_pid: u32) -> io::Result<Option<u64>> {
     Ok(None)
 }

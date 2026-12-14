@@ -1058,7 +1058,12 @@ async fn cross_process_backup_lock_blocks_path_aliases_and_recovers_after_crash(
         );
     }
 
-    let lock_target_for_child = if cfg!(windows) {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&blobs_dst, &junction_alias).unwrap();
+    }
+
+    let lock_target_for_child = if cfg!(any(windows, unix)) {
         junction_alias.clone()
     } else {
         dotdot_alias.clone()
@@ -1084,12 +1089,12 @@ async fn cross_process_backup_lock_blocks_path_aliases_and_recovers_after_crash(
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 
-    // While child holds lock via junction/alias, another process acquiring via canonical or `..` alias is blocked!
-    #[cfg(windows)]
+    // While child holds lock via junction/symlink alias, another process acquiring via canonical or `..` alias is blocked!
+    #[cfg(any(windows, unix))]
     {
         assert!(
             BackupStoreLock::try_acquire(&blobs_dst).is_err(),
-            "direct path must be blocked while child holds junction alias lock"
+            "direct path must be blocked while child holds alias lock"
         );
         assert!(
             BackupStoreLock::try_acquire(&dotdot_alias).is_err(),
@@ -1137,4 +1142,27 @@ async fn cross_process_backup_lock_blocks_path_aliases_and_recovers_after_crash(
         .await
         .unwrap();
     assert_eq!(verify_backup_readonly(&backup_path, Some(&blobs_dst), &m).await.unwrap(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_db_write_lock_blocks_symlink_alias_even_before_db_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_dir = dir.path().join("real");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    let link_dir = dir.path().join("link");
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+    let db_via_real = real_dir.join("skiff.db");
+    let db_via_alias = link_dir.join("skiff.db");
+
+    // Open through non-canonical alias while DB file does not yet exist
+    let store = PersistenceStore::open(&db_via_alias, 2).await.unwrap();
+    assert!(
+        PersistenceStore::open(&db_via_real, 2).await.is_err(),
+        "opening same DB via canonical path while alias owner is live must fail"
+    );
+    drop(store);
+    let store2 = PersistenceStore::open(&db_via_real, 2).await.unwrap();
+    drop(store2);
 }

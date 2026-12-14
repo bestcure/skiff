@@ -56,21 +56,75 @@ impl BackupStoreLock {
         }
         #[cfg(not(windows))]
         {
-            // POSIX flock stub for non-Windows test builds; enforce cross-process flock in M1.
             let set = IN_PROCESS_BACKUP_LOCKS.get_or_init(|| StdMutex::new(Default::default()));
-            let mut guard = set.lock().unwrap();
-            if guard.contains(&lock_path) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock,
-                    format!(
-                        "backup store '{}' already locked in-process (POSIX flock stub)",
-                        lock_path.display()
-                    ),
-                ));
+            {
+                let mut guard = set.lock().unwrap();
+                if guard.contains(&lock_path) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        format!(
+                            "backup store '{}' already locked in-process",
+                            lock_path.display()
+                        ),
+                    ));
+                }
+                guard.insert(lock_path.clone());
             }
-            guard.insert(lock_path.clone());
+
+            #[cfg(unix)]
+            let file = {
+                use std::os::unix::fs::OpenOptionsExt;
+                use std::os::unix::io::AsRawFd;
+
+                let remove_in_process = || {
+                    if let Ok(mut guard) = set.lock() {
+                        guard.remove(&lock_path);
+                    }
+                };
+
+                let opened = match std::fs::OpenOptions::new()
+                    .create(true)
+                    .read(true)
+                    .write(true)
+                    .truncate(false)
+                    .mode(0o600)
+                    .open(&lock_path)
+                {
+                    Ok(f) => f,
+                    Err(e) => {
+                        remove_in_process();
+                        return Err(e);
+                    }
+                };
+
+                let rc = unsafe { libc::flock(opened.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    remove_in_process();
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        || matches!(
+                            err.raw_os_error(),
+                            Some(c) if c == libc::EWOULDBLOCK || c == libc::EAGAIN
+                        )
+                    {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::WouldBlock,
+                            format!(
+                                "backup store '{}' is locked by another process",
+                                lock_path.display()
+                            ),
+                        ));
+                    }
+                    return Err(err);
+                }
+                Some(opened)
+            };
+
+            #[cfg(not(unix))]
+            let file: Option<std::fs::File> = None;
+
             Ok(Self {
-                lock_file: None,
+                lock_file: file,
                 canonical_lock_path: lock_path,
                 held: true,
             })
@@ -176,19 +230,92 @@ impl DbWriteLock {
         }
         #[cfg(not(windows))]
         {
-            let abs = std::fs::canonicalize(db_path).unwrap_or_else(|_| db_path.to_path_buf());
+            let parent = match db_path.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            std::fs::create_dir_all(parent).map_err(sqlx::Error::Io)?;
+            let canon_parent = std::fs::canonicalize(parent).map_err(sqlx::Error::Io)?;
+            let fname = db_path.file_name().ok_or_else(|| {
+                sqlx::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("database path '{}' must include a file name", db_path.display()),
+                ))
+            })?;
+            let mut lock_name = fname.to_os_string();
+            lock_name.push(".writelock");
+            let lock_path = canon_parent.join(lock_name);
+
             let set = IN_PROCESS_DB_LOCKS.get_or_init(|| StdMutex::new(Default::default()));
-            let mut guard = set.lock().unwrap();
-            if guard.contains(&abs) {
-                return Err(sqlx::Error::Io(std::io::Error::new(
-                    std::io::ErrorKind::WouldBlock,
-                    format!("database '{}' already owned in-process (POSIX flock stub)", db_path.display()),
-                )));
+            {
+                let mut guard = set.lock().unwrap();
+                if guard.contains(&lock_path) {
+                    return Err(sqlx::Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        format!(
+                            "database '{}' is already owned by another PersistenceStore instance",
+                            db_path.display()
+                        ),
+                    )));
+                }
+                guard.insert(lock_path.clone());
             }
-            guard.insert(abs.clone());
+
+            #[cfg(unix)]
+            let file = {
+                use std::os::unix::fs::OpenOptionsExt;
+                use std::os::unix::io::AsRawFd;
+
+                let remove_in_process = || {
+                    if let Ok(mut guard) = set.lock() {
+                        guard.remove(&lock_path);
+                    }
+                };
+
+                let opened = match std::fs::OpenOptions::new()
+                    .create(true)
+                    .read(true)
+                    .write(true)
+                    .truncate(false)
+                    .mode(0o600)
+                    .open(&lock_path)
+                {
+                    Ok(f) => f,
+                    Err(e) => {
+                        remove_in_process();
+                        return Err(sqlx::Error::Io(e));
+                    }
+                };
+
+                let rc = unsafe { libc::flock(opened.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    remove_in_process();
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        || matches!(
+                            err.raw_os_error(),
+                            Some(c) if c == libc::EWOULDBLOCK || c == libc::EAGAIN
+                        )
+                    {
+                        return Err(sqlx::Error::Io(std::io::Error::new(
+                            std::io::ErrorKind::WouldBlock,
+                            format!(
+                                "database '{}' is already owned by another process",
+                                db_path.display()
+                            ),
+                        )));
+                    }
+                    return Err(sqlx::Error::Io(err));
+                }
+                Some(opened)
+            };
+
+            #[cfg(not(unix))]
+            let file: Option<std::fs::File> = None;
+
             Ok(Self {
-                lock_file: None,
-                key: Some(abs),
+                lock_file: file,
+                key: Some(lock_path),
             })
         }
     }
