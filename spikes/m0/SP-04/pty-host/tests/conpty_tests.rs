@@ -1,9 +1,14 @@
-use sp04_pty_host::{
-    decode_utf8_stream_incremental, PaneJobObject, PtyHostManager, RingStreamBuffer,
-};
+#[cfg(windows)]
+use sp04_pty_host::PaneJobObject;
+#[cfg(unix)]
+use sp04_pty_host::PosixProcessGroup;
+use sp04_pty_host::{decode_utf8_stream_incremental, PtyHostManager, RingStreamBuffer};
+#[cfg(any(windows, unix))]
 use std::process::Command;
+#[cfg(any(windows, unix))]
 use std::time::Duration;
 
+#[cfg(windows)]
 #[test]
 fn multi_pane_concurrent_conpty_korean_utf8_and_ansi_sgr() {
     let mgr = PtyHostManager::new(64 * 1024);
@@ -36,6 +41,7 @@ fn multi_pane_concurrent_conpty_korean_utf8_and_ansi_sgr() {
     assert_eq!(mgr.pane_count(), 0);
 }
 
+#[cfg(windows)]
 #[test]
 fn conpty_dynamic_resize_detach_reattach_and_remote_lease_revoke() {
     let mgr = PtyHostManager::new(512 * 1024);
@@ -88,6 +94,7 @@ fn conpty_dynamic_resize_detach_reattach_and_remote_lease_revoke() {
     mgr.remove_pane(&pane).unwrap();
 }
 
+#[cfg(windows)]
 #[test]
 fn ring_buffer_scrollback_bounds_memory_and_reports_truncation() {
     let mgr = PtyHostManager::new(2048);
@@ -222,4 +229,203 @@ fn job_fail_closed_exited_parent_grandchild_cleanup_and_natural_exit() {
     assert!(after_kill.status.success(), "ConPTY kill_pane left grandchild alive after parent exited!");
     let _ = std::fs::remove_dir_all(&tmp_dir);
     mgr.remove_pane(&pane).unwrap();
+}
+
+#[cfg(unix)]
+mod posix_pty_tests {
+    use super::*;
+
+    #[test]
+    fn multi_pane_concurrent_posix_pty_korean_utf8_and_ansi_sgr() {
+        let mgr = PtyHostManager::new(64 * 1024);
+        let mut panes = Vec::new();
+        for idx in 0..4usize {
+            let p = mgr
+                .spawn_pane("/bin/sh", &[], None, 80, 24, &[("LC_ALL", "en_US.UTF-8")], "ctrl-a")
+                .expect("spawn posix pty pane");
+            panes.push((idx, p));
+        }
+        assert_eq!(mgr.pane_count(), 4);
+
+        for (idx, pane) in &panes {
+            let cmd = format!(
+                "printf '\\033[32mOUT_%s_한글출력[END]\\033[0m\\n' \"{}\"\n",
+                idx
+            );
+            mgr.write_input(pane, "ctrl-a", cmd.as_bytes()).unwrap();
+        }
+
+        for (idx, pane) in &panes {
+            let expected = format!("OUT_{}_한글출력[END]", idx);
+            let snap = mgr
+                .wait_for_output_containing(pane, &expected, Duration::from_secs(10))
+                .expect("posix pane output with Korean UTF-8 + ANSI");
+            assert!(snap.text_tail.contains('\x1b'));
+            mgr.kill_pane(pane).unwrap();
+            mgr.remove_pane(pane).unwrap();
+        }
+        assert_eq!(mgr.pane_count(), 0);
+    }
+
+    #[test]
+    fn posix_pty_dynamic_resize_detach_reattach_and_remote_lease_revoke() {
+        let mgr = PtyHostManager::new(512 * 1024);
+        let pane = mgr
+            .spawn_pane("/bin/sh", &[], None, 80, 24, &[], "host-desktop")
+            .expect("spawn posix shell");
+
+        mgr.resize(&pane, "host-desktop", 110, 35).unwrap();
+        mgr.write_input(&pane, "host-desktop", b"stty size\n").unwrap();
+        mgr.wait_for_output_containing(&pane, "35 110", Duration::from_secs(10))
+            .unwrap();
+
+        assert!(mgr.write_input(&pane, "unauthorized-phone", b"echo PWN\n").is_err());
+        assert!(mgr.acquire_control_lease(&pane, "unauthorized-phone").is_err());
+        assert!(mgr.revoke_control_lease(&pane, "unauthorized-phone", Some("pwn")).is_err());
+        mgr.revoke_control_lease(&pane, "host-desktop", Some("remote-mac")).unwrap();
+        assert!(mgr.write_input(&pane, "host-desktop", b"echo OLD\n").is_err());
+
+        let before_detach = mgr.snapshot_from_seq(&pane, 0).unwrap();
+        mgr.write_input(&pane, "remote-mac", b"echo DETACH_TOKEN_88\n").unwrap();
+        mgr.wait_for_output_containing(&pane, "DETACH_TOKEN_88", Duration::from_secs(10))
+            .unwrap();
+
+        let reattached = mgr.snapshot_from_seq(&pane, before_detach.latest_seq).unwrap();
+        assert!(reattached.text_tail.contains("DETACH_TOKEN_88"));
+        assert!(!reattached.exited);
+
+        mgr.revoke_control_lease(&pane, "remote-mac", None).unwrap();
+        assert!(mgr.write_input(&pane, "remote-mac", b"echo REVOKED\n").is_err());
+
+        mgr.kill_pane(&pane).unwrap();
+        assert!(mgr.kill_pane(&pane).is_err());
+        mgr.remove_pane(&pane).unwrap();
+    }
+
+    #[test]
+    fn posix_pty_ring_buffer_scrollback_bounds_memory_and_reports_truncation() {
+        let mgr = PtyHostManager::new(2048);
+        let pane = mgr
+            .spawn_pane("/bin/sh", &[], None, 80, 24, &[], "ctrl")
+            .unwrap();
+
+        mgr.write_input(
+            &pane,
+            "ctrl",
+            b"i=1; while [ $i -le 120 ]; do echo SCROLLBACK_LINE_PAYLOAD_0123456789_$i; i=$((i+1)); done\n",
+        )
+        .unwrap();
+
+        let snap = mgr
+            .wait_for_output_containing(&pane, "SCROLLBACK_LINE_PAYLOAD_0123456789_120", Duration::from_secs(12))
+            .unwrap();
+        assert!(snap.buffered_bytes <= 2048);
+        assert!(snap.dropped_bytes > 0);
+        assert!(snap.truncated, "overflow from seq=0 must mark truncated=true");
+        assert!(snap.total_bytes_emitted > snap.buffered_bytes as u64);
+
+        mgr.kill_pane(&pane).unwrap();
+        mgr.remove_pane(&pane).unwrap();
+    }
+
+    #[test]
+    fn posix_pty_process_group_cleanup_grandchild_and_natural_exit() {
+        assert!(
+            PosixProcessGroup::from_child_pid(u32::MAX).is_err(),
+            "invalid PID MUST fail process group tracking"
+        );
+        assert!(
+            PosixProcessGroup::from_child_pid(0).is_err(),
+            "PID 0 MUST fail process group tracking"
+        );
+
+        let mgr = PtyHostManager::new(32 * 1024);
+
+        // 1. Natural exit flips exited=true and rejects subsequent write_input
+        let short_pane = mgr
+            .spawn_pane("/bin/sh", &["-c", "echo BYE_FAST"], None, 80, 24, &[], "c")
+            .unwrap();
+        mgr.wait_for_output_containing(&short_pane, "BYE_FAST", Duration::from_secs(6))
+            .unwrap();
+        let exit_deadline = std::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            let st = mgr.snapshot_from_seq(&short_pane, 0).unwrap();
+            if st.exited {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < exit_deadline,
+                "natural exit did not flip exited=true in time"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(mgr.write_input(&short_pane, "c", b"x").is_err());
+        mgr.kill_pane(&short_pane).unwrap();
+        assert!(mgr.kill_pane(&short_pane).is_err());
+        mgr.remove_pane(&short_pane).unwrap();
+
+        // 2. Parent exits FIRST while backgrounded grandchild remains alive; kill_pane MUST kill process group
+        let tmp_dir = std::env::temp_dir().join(format!("skiff_sp04_pg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let pid_file = tmp_dir.join("gc.pid");
+
+        let sh_cmd = format!(
+            "sleep 30 >/dev/null 2>&1 & GC=$!; echo \"$GC\" > '{}'; echo \"GC_PID=$GC\"; sleep 0.15",
+            pid_file.display()
+        );
+        let pane = mgr
+            .spawn_pane("/bin/sh", &["-c", &sh_cmd], None, 80, 24, &[], "c")
+            .unwrap();
+
+        mgr.wait_for_output_containing(&pane, "GC_PID=", Duration::from_secs(10))
+            .unwrap();
+        let gc_pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        let wait_start = std::time::Instant::now();
+        loop {
+            let s = mgr.snapshot_from_seq(&pane, 0).unwrap();
+            if s.exited {
+                break;
+            }
+            assert!(wait_start.elapsed() < Duration::from_secs(8), "parent did not exit in time");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let before_kill = Command::new("/bin/kill")
+            .args(["-0", &gc_pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(
+            before_kill.success(),
+            "grandchild PID {} should still be alive after parent exit",
+            gc_pid
+        );
+
+        mgr.kill_pane(&pane).unwrap();
+        assert!(mgr.kill_pane(&pane).is_err());
+
+        let gc_dead_deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let still_alive = Command::new("/bin/kill")
+                .args(["-0", &gc_pid.to_string()])
+                .status()
+                .unwrap();
+            if !still_alive.success() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < gc_dead_deadline,
+                "POSIX kill_pane left grandchild PID {} alive after parent exited!",
+                gc_pid
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        mgr.remove_pane(&pane).unwrap();
+    }
 }

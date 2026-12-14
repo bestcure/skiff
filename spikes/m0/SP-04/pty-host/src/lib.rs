@@ -240,6 +240,96 @@ impl RingStreamBuffer {
     }
 }
 
+#[cfg(unix)]
+pub struct PosixProcessGroup {
+    pgid: i32,
+    terminated: bool,
+}
+
+#[cfg(unix)]
+impl PosixProcessGroup {
+    pub fn from_child_pid(child_pid: u32) -> Result<Self, String> {
+        if child_pid == 0 || child_pid > i32::MAX as u32 {
+            return Err(format!("invalid unix child PID: {}", child_pid));
+        }
+        let pid = child_pid as libc::pid_t;
+        let own_pgid = unsafe { libc::getpgrp() };
+        for attempt in 0..8 {
+            let pgid = unsafe { libc::getpgid(pid) };
+            if pgid < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ESRCH) {
+                    // Process already exited/reaped before pgid query; safe to fall back
+                    // only if we never target our own process group.
+                    if pid != own_pgid {
+                        return Ok(Self {
+                            pgid: pid as i32,
+                            terminated: false,
+                        });
+                    }
+                }
+                return Err(format!("getpgid({}) failed: {}", child_pid, err));
+            }
+            if pgid > 1 && pgid != own_pgid {
+                return Ok(Self {
+                    pgid: pgid as i32,
+                    terminated: false,
+                });
+            }
+            if attempt < 7 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Err(format!(
+            "child PID {} did not isolate into a separate process group (pgid={})",
+            child_pid, own_pgid
+        ))
+    }
+
+    pub fn pgid(&self) -> i32 {
+        self.pgid
+    }
+
+    pub fn terminate_all(&mut self) {
+        if self.terminated || self.pgid <= 1 {
+            return;
+        }
+        self.terminated = true;
+        let pgid = self.pgid as libc::pid_t;
+        if pgid == unsafe { libc::getpgrp() } {
+            return;
+        }
+        let rc = unsafe { libc::kill(-pgid, libc::SIGTERM) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ESRCH) {
+                return;
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_millis(150);
+        while std::time::Instant::now() < deadline {
+            let alive = unsafe { libc::kill(-pgid, 0) };
+            if alive != 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ESRCH) {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PosixProcessGroup {
+    fn drop(&mut self) {
+        self.terminate_all();
+    }
+}
+
 struct PaneState {
     pane_id: String,
     master: Box<dyn MasterPty + Send>,
@@ -248,6 +338,8 @@ struct PaneState {
     child_pid: Option<u32>,
     #[cfg(windows)]
     job: Option<PaneJobObject>,
+    #[cfg(unix)]
+    pg: Option<PosixProcessGroup>,
     ring: RingStreamBuffer,
     active_controller: Option<String>,
     exited: bool,
@@ -316,6 +408,22 @@ impl PtyHostManager {
             }
         };
 
+        // Fail closed on Unix if isolated process-group tracking cannot be established.
+        #[cfg(unix)]
+        let pg = match child_pid.map(PosixProcessGroup::from_child_pid) {
+            Some(Ok(g)) => Some(g),
+            Some(Err(e)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("pgroup_assign_failed_closed: {}", e).into());
+            }
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("pgroup_assign_failed_closed: child_pid missing".into());
+            }
+        };
+
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
         let pane_id = format!("pane-{}", Uuid::now_v7());
@@ -328,6 +436,8 @@ impl PtyHostManager {
             child_pid,
             #[cfg(windows)]
             job,
+            #[cfg(unix)]
+            pg,
             ring: RingStreamBuffer::new(self.default_max_buffer_bytes),
             active_controller: Some(initial_controller.to_string()),
             exited: false,
@@ -493,19 +603,26 @@ impl PtyHostManager {
     }
 
     /// Terminates the entire pane process tree. Even if the parent process already exited,
-    /// an active Win32 Job Object is dropped first to terminate any surviving descendants.
+    /// an active Win32 Job Object or POSIX process group terminates any surviving descendants.
     pub fn kill_pane(&self, pane_id: &str) -> Result<(), String> {
         let pane = self.get_pane(pane_id)?;
         let mut st = pane.lock().unwrap();
         Self::refresh_exit_status(&mut st);
 
         #[cfg(windows)]
-        let had_active_job = st.job.take().is_some(); // Drop closes handle -> terminates all job descendants
-        #[cfg(not(windows))]
-        let had_active_job = false;
+        let had_active_containment = st.job.take().is_some(); // Drop closes handle -> terminates all job descendants
+        #[cfg(unix)]
+        let had_active_containment = if let Some(mut pg) = st.pg.take() {
+            pg.terminate_all();
+            true
+        } else {
+            false
+        };
+        #[cfg(not(any(windows, unix)))]
+        let had_active_containment = false;
 
         if st.exited {
-            return if had_active_job {
+            return if had_active_containment {
                 let _ = st.child.wait();
                 Ok(())
             } else {
@@ -514,7 +631,7 @@ impl PtyHostManager {
         }
 
         if let Ok(None) = st.child.try_wait() {
-            st.child.kill().map_err(|e| format!("child.kill failed: {}", e))?;
+            let _ = st.child.kill();
         }
         st.child.wait().map_err(|e| format!("child.wait failed: {}", e))?;
         st.exited = true;
@@ -530,6 +647,8 @@ impl PtyHostManager {
         }
         #[cfg(windows)]
         drop(st.job.take());
+        #[cfg(unix)]
+        drop(st.pg.take());
         drop(st);
         self.panes.lock().unwrap().remove(pane_id);
         Ok(())
