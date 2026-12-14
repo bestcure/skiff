@@ -185,6 +185,7 @@ impl ExclusiveRuntimeLock {
         {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
+            opts.custom_flags(libc::O_NOFOLLOW);
         }
         let file = opts.open(&exclusive_path).map_err(ExclusiveLockError::Io)?;
 
@@ -238,6 +239,13 @@ impl ExclusiveRuntimeLock {
             }
 
             let fd = file.as_raw_fd();
+            if unsafe { libc::fchmod(fd, 0o600) } != 0 {
+                let err = io::Error::last_os_error();
+                if let Ok(mut guard) = set.lock() {
+                    guard.remove(&exclusive_path);
+                }
+                return Err(ExclusiveLockError::Io(err));
+            }
             let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {
                 let err = io::Error::last_os_error();
@@ -251,8 +259,6 @@ impl ExclusiveRuntimeLock {
                 }
                 return Err(ExclusiveLockError::Io(err));
             }
-
-            let _ = apply_user_only_acl(&exclusive_path);
         }
 
         Ok(Self {

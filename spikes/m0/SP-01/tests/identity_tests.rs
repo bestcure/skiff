@@ -251,5 +251,27 @@ fn unix_lock_file_has_0600_mode_and_alias_exclusion() {
     }
     drop(guard);
     let _guard2 = ExclusiveRuntimeLock::try_acquire(&alias_lock).expect("lock succeeds after drop");
+    drop(_guard2);
+
+    // CDX-MAC2-001 / CLD-MAC-002: Preexisting 0o644 lock must tighten to 0o600, and symlink leaf at .exclusivelock must fail closed
+    let perm_lock = real_dir.join("perm.lock.json");
+    let perm_excl = real_dir.join("perm.lock.json.exclusivelock");
+    std::fs::write(&perm_excl, b"").unwrap();
+    std::fs::set_permissions(&perm_excl, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let perm_guard = ExclusiveRuntimeLock::try_acquire(&perm_lock).expect("tightens permissive exclusivelock");
+    let tight_mode = std::fs::metadata(&perm_excl).unwrap().permissions().mode() & 0o777;
+    assert_eq!(tight_mode, 0o600, "preexisting .exclusivelock must tighten to 0o600, got {:o}", tight_mode);
+    drop(perm_guard);
+
+    let sym_lock = real_dir.join("sym.lock.json");
+    let sym_excl = real_dir.join("sym.lock.json.exclusivelock");
+    let decoy = real_dir.join("decoy.txt");
+    std::fs::write(&decoy, b"keep").unwrap();
+    std::os::unix::fs::symlink(&decoy, &sym_excl).unwrap();
+    assert!(
+        matches!(ExclusiveRuntimeLock::try_acquire(&sym_lock), Err(ExclusiveLockError::Io(_))),
+        "symlink leaf at .exclusivelock must fail closed via O_NOFOLLOW"
+    );
+
     let _ = std::fs::remove_dir_all(&base_dir);
 }
