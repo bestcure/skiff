@@ -1,0 +1,143 @@
+{
+    "hardware_os":  {
+                        "os":  "Microsoft Windows 11 Pro",
+                        "arch":  "x86_64",
+                        "cpu":  "AMD Ryzen 5 5600G with Radeon Graphics",
+                        "total_ram_gb":  47.3
+                    },
+    "rust_runtime_bench":  {
+                               "os":  "windows",
+                               "arch":  "x86_64",
+                               "build_profile":  "release",
+                               "initial_targets_unchanged":  {
+                                                                 "cold_startup_ms":  1500,
+                                                                 "desktop_idle_mb":  200,
+                                                                 "runtime_idle_mb":  50,
+                                                                 "warm_startup_ms":  500
+                                                             },
+                               "runtime_idle_sp06_daemon":  {
+                                                                "working_set_mb":  6.852,
+                                                                "private_bytes_mb":  1.797,
+                                                                "cpu_pct_over_window":  0.0
+                                                            },
+                               "self_worker_idle":  {
+                                                        "working_set_mb":  5.984,
+                                                        "private_bytes_mb":  1.656,
+                                                        "cpu_pct_over_window":  0.0
+                                                    },
+                               "multi_pty_4_concurrent":  {
+                                                              "pty_count":  4,
+                                                              "runtime_before_mb":  {
+                                                                                        "working_set_mb":  6.086,
+                                                                                        "private_bytes_mb":  1.656,
+                                                                                        "cpu_pct_over_window":  0.0
+                                                                                    },
+                                                              "runtime_during_4_ptys_mb":  {
+                                                                                               "working_set_mb":  6.473,
+                                                                                               "private_bytes_mb":  1.953,
+                                                                                               "cpu_pct_over_window":  0.0
+                                                                                           },
+                                                              "runtime_delta_private_mb":  0.297,
+                                                              "runtime_after_close_mb":  {
+                                                                                             "working_set_mb":  6.406,
+                                                                                             "private_bytes_mb":  1.766,
+                                                                                             "cpu_pct_over_window":  0.0
+                                                                                         },
+                                                              "pty_setup_total_ms":  105.772,
+                                                              "pty_children_spawned":  4
+                                                          },
+                               "scheduler_backpressure_governor":  {
+                                                                       "bounded_capacity":  256,
+                                                                       "background_flood_sent":  20000,
+                                                                       "background_accepted":  256,
+                                                                       "explicitly_truncated_with_marker":  19744,
+                                                                       "critical_slot_reserved_and_dispatched":  100,
+                                                                       "critical_dispatch_latency":  {
+                                                                                                         "samples":  100,
+                                                                                                         "p50_ms":  0.001,
+                                                                                                         "p95_ms":  0.001,
+                                                                                                         "p99_ms":  0.002,
+                                                                                                         "max_ms":  0.018
+                                                                                                     },
+                                                                       "governor_transitions":  [
+                                                                                                    "pressure=35%-\u003eNormal(bg_cap=4,main_slot_reserved=true)",
+                                                                                                    "pressure=60%-\u003eElevated(bg_cap=2,main_slot_reserved=true)",
+                                                                                                    "pressure=80%-\u003eHigh(bg_cap=1,main_slot_reserved=true)",
+                                                                                                    "pressure=95%-\u003eCritical(bg_cap=0,main_slot_reserved=true)",
+                                                                                                    "pressure=40%-\u003eNormal(bg_cap=4,main_slot_reserved=true)"
+                                                                                                ],
+                                                                       "agents_silently_killed":  0
+                                                                   },
+                               "remote_vs_ade_separation":  {
+                                                                "samples":  20,
+                                                                "loopback_tcp_tls_connect_p50_ms":  0.288,
+                                                                "simulated_wan_rtt_injected_ms":  60.0,
+                                                                "ade_in_process_dispatch":  {
+                                                                                                "samples":  50,
+                                                                                                "p50_ms":  0.001,
+                                                                                                "p95_ms":  0.001,
+                                                                                                "p99_ms":  0.009,
+                                                                                                "max_ms":  0.009
+                                                                                            },
+                                                                "separated_remote_overhead_p50_ms":  60.001
+                                                            },
+                               "short_churn_soak":  {
+                                                        "duration_secs":  20,
+                                                        "total_events_processed":  254600,
+                                                        "t0_private_mb":  1.766,
+                                                        "mid_private_mb":  1.891,
+                                                        "end_private_mb":  1.891,
+                                                        "delta_end_minus_t0_mb":  0.125,
+                                                        "orphan_tasks":  0,
+                                                        "note":  "Short spike churn soak only; 24h mixed / 72h runtime soak scheduled in M10."
+                                                    }
+                           },
+    "browser_ui_bench":  {
+                             "desktop_browser_process_tree_idle_lazy_preview":  {
+                                                                                    "process_count":  15,
+                                                                                    "total_working_set_mb":  820.266
+                                                                                },
+                             "virtualized_10k_rendered_dom_rows":  22,
+                             "virtualized_10k_scroll_latency":  {
+                                                                    "samples":  15,
+                                                                    "p50_ms":  2.875,
+                                                                    "p95_ms":  6.926,
+                                                                    "p99_ms":  7.96,
+                                                                    "max_ms":  7.96
+                                                                },
+                             "stream_delta_append_latency":  {
+                                                                 "samples":  40,
+                                                                 "p50_ms":  2.434,
+                                                                 "p95_ms":  3.953,
+                                                                 "p99_ms":  5.169,
+                                                                 "max_ms":  5.169
+                                                             },
+                             "preview_pane_active_memory":  {
+                                                                "process_count":  17,
+                                                                "total_working_set_mb":  922.348
+                                                            },
+                             "preview_pane_suspended_memory":  {
+                                                                   "process_count":  17,
+                                                                   "total_working_set_mb":  922.27
+                                                               },
+                             "delta_preview_active_minus_idle_mb":  102.082,
+                             "delta_suspended_minus_active_mb":  -0.078
+                         },
+    "cross_referenced_wave1_wave3_same_host_release":  {
+                                                           "sp02_cold_startup_ms":  607.69,
+                                                           "sp02_warm_startup_ms_range":  [
+                                                                                              "567.00",
+                                                                                              "593.45"
+                                                                                          ],
+                                                           "sp02_warm_target_500ms_status":  "EXCEEDED_BY_67_TO_93MS (target kept at 500ms unchanged)",
+                                                           "sp10_git_50_repos_warm_p50_ms":  {
+                                                                                                 "cli":  2524.468,
+                                                                                                 "git2":  153.636,
+                                                                                                 "gix":  260.079
+                                                                                             },
+                                                           "sp10_git_100k_first_500_with_cg_warm_p50_ms":  {
+                                                                                                               "cli":  55.503,
+                                                                                                               "gix":  5.079
+                                                                                                           }
+                                                       }
+}
