@@ -1,11 +1,14 @@
-use rusqlite::backup::Backup;
-use rusqlite::{params, Connection};
+use rusqlite::backup::{Backup, StepResult};
+use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
 
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
@@ -14,13 +17,10 @@ use std::os::windows::fs::OpenOptionsExt;
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, FILETIME};
 #[cfg(windows)]
-use windows_sys::Win32::Storage::FileSystem::{
-    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-};
+use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +35,15 @@ pub struct RuntimeLockRecord {
 pub struct RuntimeLockGuard {
     _file: File,
     pub record: RuntimeLockRecord,
+}
+
+impl Drop for RuntimeLockGuard {
+    fn drop(&mut self) {
+        // Clear lock record metadata while the exclusive kernel handle is still held.
+        // Hard-killed processes skip Drop, preserving {pid, create_time_100ns, boot_epoch} for crash recovery.
+        let _ = self._file.set_len(0);
+        let _ = self._file.sync_all();
+    }
 }
 
 #[derive(Debug)]
@@ -114,13 +123,40 @@ pub fn query_process_state(pid: u32) -> ProcessCheck {
     }
 }
 
-#[cfg(windows)]
+#[cfg(not(windows))]
+pub fn query_process_state(pid: u32) -> ProcessCheck {
+    #[cfg(unix)]
+    unsafe {
+        let rc = libc::kill(pid as libc::pid_t, 0);
+        if rc == 0 {
+            return ProcessCheck::Indeterminate(format!(
+                "POSIX pid {pid} alive without verified start-time check (Wave 4 Blocked); failing closed"
+            ));
+        }
+        let errno = *libc::__errno_location();
+        if errno == libc::ESRCH {
+            return ProcessCheck::Dead;
+        }
+        ProcessCheck::Indeterminate(format!(
+            "POSIX kill({pid}, 0) errno={errno}; failing closed"
+        ))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        ProcessCheck::Indeterminate("non-Windows process check unsupported".into())
+    }
+}
+
 pub fn current_process_identity(host_id: &str, boot_epoch: u64) -> RuntimeLockRecord {
-    let pid = unsafe { GetCurrentProcessId() };
+    let pid = std::process::id();
+    #[cfg(windows)]
     let create_time_100ns = match query_process_state(pid) {
         ProcessCheck::Alive(t) => t,
         _ => 0,
     };
+    #[cfg(not(windows))]
+    let create_time_100ns = 0u64;
     RuntimeLockRecord {
         pid,
         create_time_100ns,
@@ -156,6 +192,16 @@ pub fn acquire_or_recover_lock(
             return Err(format!("open lock failed: {e}"));
         }
     };
+
+    #[cfg(unix)]
+    unsafe {
+        if libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 {
+            let best_effort = std::fs::read_to_string(lock_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<RuntimeLockRecord>(&s).ok());
+            return Ok(LockAcquireOutcome::ActiveConflict(best_effort));
+        }
+    }
 
     let mut prev_raw = String::new();
     file.read_to_string(&mut prev_raw).map_err(|e| e.to_string())?;
@@ -419,31 +465,113 @@ pub fn create_consistent_backup(src_db: &Path, backup_db: &Path) -> Result<Strin
     Ok(sha256_hex(&bytes))
 }
 
-/// Single-read atomic restore (`CDX-W3R2-002` + `CDX-W3-007`):
-/// 1. Acquires exclusive per-target `.restore.lock` handle for full restore duration.
-/// 2. Reads & SHA-256 verifies backup bytes ONCE in memory before touching disk.
-/// 3. Writes verified bytes to a unique PID+timestamp staging path, disables routines (`enabled=0`),
-///    checkpoints & cleans exact staging `-wal`/`-shm` sidecars.
-/// 4. Atomically replaces existing or absent `target_db` via Win32 `MoveFileExW` without deleting `target_db` first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreHook {
+    None,
+    FailAfterFirstStep,
+    PauseAfterFirstStepForKill,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RestoreOptions {
+    pub pages_per_step: i32,
+    pub hook: RestoreHook,
+}
+
+impl Default for RestoreOptions {
+    fn default() -> Self {
+        Self {
+            pages_per_step: 16,
+            hook: RestoreHook::None,
+        }
+    }
+}
+
+fn check_sqlite_integrity(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("PRAGMA integrity_check;")
+        .map_err(|e| format!("Integrity check prepare failed: {e}"))?;
+    let rows: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| format!("Integrity check query failed: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Integrity check row error: {e}"))?;
+    if rows.len() == 1 && rows[0].eq_ignore_ascii_case("ok") {
+        Ok(())
+    } else {
+        Err(format!("Database integrity_check failed: {:?}", rows))
+    }
+}
+
+fn sweep_orphaned_staging_files(target_db: &Path) {
+    let Some(parent) = target_db.parent() else {
+        return;
+    };
+    let Some(file_name) = target_db.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let prefix = format!("{file_name}.restore-staging.");
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if name.starts_with(&prefix) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+}
+
+/// Exclusive, crash-safe SQLite Online Backup restore (`CDX-W3R3-001`):
+/// 1. Acquires unified `runtime_lock_path` via `acquire_or_recover_lock` (mutual exclusion vs Runtime & DB Writers).
+/// 2. Reads & SHA-256 verifies `backup_db` once in memory before SQLite opens it.
+/// 3. Stages bytes into `<target>.restore-staging.<pid>.<ms>`, verifies `integrity_check` and optional `artifact_root`,
+///    disables routines (`enabled=0, requires_user_confirmation=1`), checkpoints WAL & converts staging to `DELETE` mode.
+/// 4. When `target_db` exists: NEVER pre-deletes `<target>-wal`/`-shm`; runs verified `PRAGMA wal_checkpoint(TRUNCATE)`
+///    (aborting cleanly on `BUSY` or uncheckpointed frames), acquires `locking_mode = EXCLUSIVE` + `journal_mode = DELETE`,
+///    and restores via SQLite Online Backup API (`Backup::step`) under hot rollback-journal protection.
+/// 5. Cleans `<staging>` and orphaned staging artifacts ONLY after restore commit & `integrity_check` succeed.
 pub fn restore_from_backup(
     backup_db: &Path,
     expected_sha256: &str,
     target_db: &Path,
+    runtime_lock_path: &Path,
+) -> Result<(), String> {
+    restore_from_backup_with_options(
+        backup_db,
+        expected_sha256,
+        target_db,
+        runtime_lock_path,
+        None,
+        &RestoreOptions::default(),
+    )
+}
+
+pub fn restore_from_backup_with_options(
+    backup_db: &Path,
+    expected_sha256: &str,
+    target_db: &Path,
+    runtime_lock_path: &Path,
+    artifact_root: Option<&Path>,
+    options: &RestoreOptions,
 ) -> Result<(), String> {
     if let Some(parent) = target_db.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
 
-    // Serialize concurrent restores via kernel-exclusive restore lock held through publication
-    let lock_path = std::path::PathBuf::from(format!("{}.restore.lock", target_db.display()));
-    let mut lock_opts = OpenOptions::new();
-    lock_opts.read(true).write(true).create(true);
-    #[cfg(windows)]
-    lock_opts.share_mode(0);
-    let _restore_lock = lock_opts
-        .open(&lock_path)
-        .map_err(|e| format!("concurrent restore locked or failed: {e}"))?;
+    // 1. Acquire unified exclusive runtime lock (rejects active Runtime / DB Writers fail-closed)
+    let holder = current_process_identity("sp13-restore", 0);
+    let _runtime_guard = match acquire_or_recover_lock(runtime_lock_path, &holder)? {
+        LockAcquireOutcome::ActiveConflict(conflict) => {
+            return Err(format!(
+                "ActiveRuntimeLockConflict: cannot restore while writer holds lock (holder_pid={:?})",
+                conflict.map(|r| r.pid)
+            ));
+        }
+        LockAcquireOutcome::AcquiredNew(g) | LockAcquireOutcome::RecoveredStale(_, g) => g,
+    };
 
+    // 2. Single-read SHA-256 verification before SQLite touches backup bytes
     let verified_bytes = std::fs::read(backup_db).map_err(|e| e.to_string())?;
     let actual = sha256_hex(&verified_bytes);
     if actual != expected_sha256 {
@@ -453,9 +581,10 @@ pub fn restore_from_backup(
         ));
     }
 
-    let pid = unsafe { GetCurrentProcessId() };
+    // 3. Prepare verified, sanitized staging DB in exclusive unique path
+    let pid = std::process::id();
     let staging = std::path::PathBuf::from(format!(
-        "{}.staging.{}.{}",
+        "{}.restore-staging.{}.{}",
         target_db.display(),
         pid,
         now_ms()
@@ -471,50 +600,182 @@ pub fn restore_from_backup(
         st_file.sync_all().map_err(|e| e.to_string())?;
     }
 
-    {
-        let conn = open_wal_db(&staging).map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE routines SET enabled = 0, requires_user_confirmation = 1",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-            .map_err(|e| e.to_string())?;
-    }
-
-    // Remove exact staging sidecars (`<staging>-wal`, `<staging>-shm`)
-    let _ = std::fs::remove_file(format!("{}-wal", staging.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", staging.display()));
-
-    // Remove stale target sidecars if any before atomic replace (target main file is NEVER removed upfront)
-    let _ = std::fs::remove_file(format!("{}-wal", target_db.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", target_db.display()));
-
-    #[cfg(windows)]
-    {
-        let src_w: Vec<u16> = staging.as_os_str().encode_wide().chain(Some(0)).collect();
-        let dst_w: Vec<u16> = target_db.as_os_str().encode_wide().chain(Some(0)).collect();
-        let ok = unsafe {
-            MoveFileExW(
-                src_w.as_ptr(),
-                dst_w.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if ok == 0 {
-            let err = std::io::Error::last_os_error();
-            let _ = std::fs::remove_file(&staging);
-            return Err(format!("Atomic MoveFileExW restore publication failed: {err}"));
+    let prep_result: Result<(), String> = (|| {
+        let staged_conn = open_wal_db(&staging).map_err(|e| e.to_string())?;
+        check_sqlite_integrity(&staged_conn)?;
+        if let Some(root) = artifact_root {
+            let art_outcomes = verify_artifacts(&staged_conn, root)?;
+            for (art_id, status) in art_outcomes {
+                if status != "Valid" {
+                    return Err(format!(
+                        "ArtifactIntegrityFailure before restore: artifact={} status={}",
+                        art_id, status
+                    ));
+                }
+            }
         }
-    }
-    #[cfg(not(windows))]
-    {
-        std::fs::rename(&staging, target_db).map_err(|e| {
-            let _ = std::fs::remove_file(&staging);
-            e.to_string()
-        })?;
+        staged_conn
+            .execute(
+                "UPDATE routines SET enabled = 0, requires_user_confirmation = 1",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        let (busy, log_frames, ckpt_frames): (i64, i64, i64) = staged_conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(|e| format!("Staging checkpoint failed: {e}"))?;
+        if busy != 0 || (log_frames > 0 && ckpt_frames < log_frames) {
+            return Err(format!(
+                "Staging checkpoint incomplete: busy={busy}, log={log_frames}, ckpt={ckpt_frames}"
+            ));
+        }
+        let jmode: String = staged_conn
+            .query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0))
+            .map_err(|e| format!("Staging journal_mode switch failed: {e}"))?;
+        if !jmode.eq_ignore_ascii_case("delete") {
+            return Err(format!("Staging failed to leave WAL mode: {jmode}"));
+        }
+        Ok(())
+    })();
+    if let Err(e) = prep_result {
+        let _ = std::fs::remove_file(&staging);
+        return Err(e);
     }
 
+    // 4. Restore into existing target via SQLite Online Backup API (rollback-journal crash safe)
+    //    OR publish into absent target via atomic file creation. Target -wal/-shm are NEVER manually pre-deleted.
+    if target_db.exists() {
+        let tx_result: Result<(), String> = (|| {
+            let mut target_conn =
+                Connection::open_with_flags(target_db, OpenFlags::SQLITE_OPEN_READ_WRITE)
+                    .map_err(|e| format!("Target open read-write failed: {e}"))?;
+            target_conn
+                .execute_batch("PRAGMA busy_timeout = 100;")
+                .map_err(|e| e.to_string())?;
+
+            // Ensure every committed frame in target WAL is flushed cleanly; abort on BUSY or incomplete checkpoint
+            let (busy, log_frames, ckpt_frames): (i64, i64, i64) = target_conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .map_err(|e| format!("CheckpointBusy: {e}"))?;
+            if busy != 0 || (log_frames > 0 && ckpt_frames < log_frames) {
+                return Err(format!(
+                    "CheckpointBusy: active SQLite connection prevented full WAL checkpoint (busy={busy}, log={log_frames}, ckpt={ckpt_frames})"
+                ));
+            }
+
+            target_conn
+                .execute_batch("PRAGMA locking_mode = EXCLUSIVE; PRAGMA synchronous = FULL;")
+                .map_err(|e| format!("Target exclusive locking failed: {e}"))?;
+            let target_jmode: String = target_conn
+                .query_row("PRAGMA journal_mode = DELETE;", [], |r| r.get(0))
+                .map_err(|e| format!("CheckpointBusy: cannot transition target out of WAL: {e}"))?;
+            if !target_jmode.eq_ignore_ascii_case("delete") {
+                return Err(format!(
+                    "CheckpointBusy: target remained in journal_mode={target_jmode}"
+                ));
+            }
+
+            let src_conn =
+                Connection::open_with_flags(&staging, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .map_err(|e| format!("Open staging read-only failed: {e}"))?;
+            {
+                let backup = Backup::new(&src_conn, &mut target_conn)
+                    .map_err(|e| format!("Backup init failed: {e}"))?;
+                let pages = options.pages_per_step.max(1);
+                let mut stepped_once = false;
+                loop {
+                    let step_res = backup
+                        .step(pages)
+                        .map_err(|e| format!("Online backup step failed: {e}"))?;
+                    match step_res {
+                        StepResult::Done => break,
+                        StepResult::Busy | StepResult::Locked => {
+                            return Err("CheckpointBusy: target locked during backup step".into());
+                        }
+                        StepResult::More => {
+                            let prog = backup.progress();
+                            if !stepped_once && prog.remaining > 0 {
+                                stepped_once = true;
+                                match options.hook {
+                                    RestoreHook::None => {}
+                                    RestoreHook::FailAfterFirstStep => {
+                                        return Err(format!(
+                                            "InjectedRestoreReplacementFailure (remaining_pages={})",
+                                            prog.remaining
+                                        ));
+                                    }
+                                    RestoreHook::PauseAfterFirstStepForKill => {
+                                        let journal_path = std::path::PathBuf::from(format!(
+                                            "{}-journal",
+                                            target_db.display()
+                                        ));
+                                        println!(
+                                            "RESTORE_MID_FLIGHT remaining={} journal_exists={}",
+                                            prog.remaining,
+                                            journal_path.exists()
+                                        );
+                                        let _ = std::io::stdout().flush();
+                                        std::thread::sleep(Duration::from_secs(30));
+                                    }
+                                }
+                            }
+                        }
+                        other => {
+                            return Err(format!(
+                                "Unexpected backup step result: {:?}",
+                                other
+                            ));
+                        }
+                    }
+                }
+            }
+
+            let final_mode: String = target_conn
+                .query_row("PRAGMA journal_mode = WAL;", [], |r| r.get(0))
+                .map_err(|e| format!("Failed restoring WAL mode: {e}"))?;
+            if !final_mode.eq_ignore_ascii_case("wal") {
+                return Err(format!("Unexpected post-restore journal_mode={final_mode}"));
+            }
+            target_conn
+                .execute_batch("PRAGMA synchronous = FULL;")
+                .map_err(|e| e.to_string())?;
+            check_sqlite_integrity(&target_conn)?;
+            Ok(())
+        })();
+
+        if let Err(e) = tx_result {
+            let _ = std::fs::remove_file(&staging);
+            return Err(e);
+        }
+    } else {
+        #[cfg(windows)]
+        {
+            let src_w: Vec<u16> = staging.as_os_str().encode_wide().chain(Some(0)).collect();
+            let dst_w: Vec<u16> = target_db.as_os_str().encode_wide().chain(Some(0)).collect();
+            let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+            if ok == 0 {
+                let err = std::io::Error::last_os_error();
+                let _ = std::fs::remove_file(&staging);
+                return Err(format!("Atomic MoveFileExW publish to new target failed: {err}"));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            std::fs::rename(&staging, target_db).map_err(|e| {
+                let _ = std::fs::remove_file(&staging);
+                e.to_string()
+            })?;
+        }
+        let target_conn = open_wal_db(target_db).map_err(|e| e.to_string())?;
+        check_sqlite_integrity(&target_conn)?;
+    }
+
+    // 5. Cleanup current staging & any orphaned staging files ONLY AFTER committed restore passes integrity_check
+    let _ = std::fs::remove_file(&staging);
+    sweep_orphaned_staging_files(target_db);
     Ok(())
 }
 
