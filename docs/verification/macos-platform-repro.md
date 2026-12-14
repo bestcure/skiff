@@ -75,9 +75,11 @@ Launch `"$BIN"` **without** `--sp02-probe` and press each physical key combinati
 
 ---
 
-## 3. Consolidated MacBook & iPhone Wave 4 Verification Runbook (Do NOT Start Until Wave 3 Gate)
+## 3. Consolidated MacBook & iPhone Wave 4 Verification Runbook (`SP-01..SP-14`)
 
-> **User Request Timing Rule**: Windows results **never** satisfy macOS or real iPhone acceptance. **Wave 4 has NOT started.** Request physical MacBook & iPhone execution time from the user upon entering Wave 4, supplying the exact commands, prerequisites, and estimated total runtime (**~50–70 min** including build & interactive checks).
+> **User Request Timing Rule**: Windows results **never** satisfy macOS or real iPhone acceptance. **Wave 4 (`spike/m0-wave4`) is ready for physical MacBook & iPhone execution.** Request physical hardware execution time from the user, supplying the automated kit under [`spikes/m0/SP-14/kit/`](../../spikes/m0/SP-14/kit/) (`MACBOOK_RUNBOOK.md`, `IPHONE_CHECKLIST.md`, `start-windows-host.ps1`, `run-macbook-wave4.sh`, estimated total runtime **~55–75 min**).
+> **SP-13 Containment**: `SP-13` remains `REWORK_REQUIRED` (`CLD-W3R4-001` & `CLD-W3R4-002` `libc::__errno_location()` macOS compile gap); `run-macbook-wave4.sh` marks `sp13-recovery-posix` `SKIPPED (BLOCKED)` and `SP-14` does not depend on `SP-13` restore paths.
+> **MacBook Script Pre-Execution Gate (`CDX-W4R3-001` / `CLD-W4R3-001`)**: Wait for user approval to switch `python3 - ... <<'PY'` to `python3 -c "..."` in `spikes/m0/SP-14/kit/run-macbook-wave4.sh` line 35 before executing on MacBook (currently piped stdin is consumed by the heredoc, leaving collected logs at `0` bytes).
 
 | Spike | Required macOS / iPhone Verification Scope | Est. Duration | Exact Runbook Command / Action (On Candidate `<SHA>`) |
 |---|---|---|---|
