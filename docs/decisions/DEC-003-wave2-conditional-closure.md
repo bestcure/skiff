@@ -2,7 +2,7 @@
 
 - **Status**: Conditionally Accepted (`SP-04`, `SP-09` Windows, `SP-10`, `SP-11`) / **`REWORK_REQUIRED` Retained (`SP-08`)** (`2026-12-14`)
 - **Branch**: `spike/m0-wave2`
-- **Verified Candidate SHA (Round 3 / 3 Cap)**: `faa53f10b0cab8456c61a618a8ec89f9b5b141aa` *(pre-author-rewrite SHA; post-rewrite mapping recorded in [sha-migration-map.csv](../../.orchestration/reports/sha-migration-map.csv))*
+- **Verified Candidate SHA (Round 3 / 3 Cap)**: `faa53f10b0cab8456c61a618a8ec89f9b5b141aa` → **`61e1960ebc2117242e5c5d1a4b901a5adb4c4c55`** *(post-author/hygiene rewrite; full mapping in [sha-migration-map.csv](../../.orchestration/reports/sha-migration-map.csv))*
 - **Original Unmodified Verifier Verdicts (Preserved Verbatim)**:
   - **Codex CLI**: **`REWORK_REQUIRED`** ([wave2-faa53f1/codex/raw-report.md](../../.orchestration/reports/wave2-faa53f1/codex/raw-report.md))
   - **Claude Code CLI**: **`PASS_WITH_CONSTRAINTS`** ([wave2-faa53f1/claude/raw-report.md](../../.orchestration/reports/wave2-faa53f1/claude/raw-report.md))

@@ -41,13 +41,14 @@ Skiff is designed around nine core architectural principles ([`SKIFF_FINAL_DESIG
 | Area | Status | Notes |
 |---|---|---|
 | **M0 Wave 1 (`SP-01`, `SP-02`, `SP-03`, `SP-05`)** | **Conditionally Closed (Windows Scope)** | See [`DEC-002`](docs/decisions/DEC-002-wave1-conditional-closure.md); `CDX-006` tracked into `SP-04`/`SP-08`/M1; `POSIX` stubs unverified |
-| **M0 Wave 2 (`SP-04`, `SP-08`, `SP-09`, `SP-10`, `SP-11`)** | **Round 3 Complete (Decision Gate)** | Candidate `faa53f10`: Claude `PASS_WITH_CONSTRAINTS` (`0` blocking); Codex `Acceptable` on `SP-04/09/10/11`, `CDX-W2-030` open on `SP-08` |
-| **M0 Wave 3–5 & M1 Implementation** | **Not Started** | Requires prior M0 gate closure & explicit approval |
-| **macOS & Cross-Device (`SP-02`, `SP-09`, `SP-12`, `SP-14`)** | **`Blocked`** | Pending physical Apple Silicon / mobile validation ([runbook](docs/verification/macos-platform-repro.md)) |
+| **M0 Wave 2 (`SP-04`, `SP-08`, `SP-09`, `SP-10`, `SP-11`)** | **Wave 2 Disposition Recorded (`DEC-003`)** | [`DEC-003`](docs/decisions/DEC-003-wave2-conditional-closure.md): `SP-04`/`SP-09(Win)`/`SP-10`/`SP-11` Conditionally Accepted; **`SP-08` `REWORK_REQUIRED`**; `gix` probe queued |
+| **M0 Wave 3–5 & M1 Implementation** | **Wave 3 Authorized / M1 Not Started** | Wave 3 (`SP-06`, `SP-07`, `SP-12`, `SP-13`) on separate branch; M1 (`apps/`, `crates/`, `packages/`) requires M0 completion & approval |
+| **macOS & Cross-Device (`SP-01/02/04/05/08/09/12/14`)** | **`Blocked`** | Pending physical Apple Silicon / iPhone validation in Wave 4 ([runbook](docs/verification/macos-platform-repro.md)) |
 
 ---
 
 ## Contributing & Security
 
 - Governance & PR workflow: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
-- Vulnerability reporting & hygiene rules: [`SECURITY.md`](SECURITY.md)
+- License & Third-Party Notices: [`LICENSE`](LICENSE) *(Apache-2.0 Candidate)* · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+- Vulnerability reporting & hygiene rules: [`SECURITY.md`](SECURITY.md) · [`Public Security Audit`](docs/verification/public-repo-security-audit.md)

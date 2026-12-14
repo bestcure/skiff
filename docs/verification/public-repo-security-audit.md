@@ -1,34 +1,31 @@
 # Skiff Public GitHub Repository Security, Hygiene & License Audit
 
-- **Audit Date**: `2026-12-11`
-- **Target Visibility**: **Public** (`github.com/bestcure/skiff` — not yet created; no remote configured)
-- **Audited Scope**: All branches (`main`, `develop`, `spike/m0-wave1`, `spike/m0-wave2`), all refs (`git for-each-ref`), commit messages, author/committer metadata, tracked text files, PNG/ICO/ICNS binaries, and dependency manifests.
+- **Audit Date**: `2026-12-14`
+- **Target Repository**: `github.com/bestcure/skiff` (**Public** — not yet created; `git remote -v` empty)
+- **Audited Scope**: Full rewritten Git history (`--all`) across `main`, `develop`, `spike/m0-wave1`, `spike/m0-wave2` (`0` tags, `0` `refs/original/*`), commit messages, author/committer metadata, tracked text/log/JSON files, 7 UI mockup PNGs (`SKIFF_FINAL_DESIGN/references/`), and third-party dependency licenses.
 
 ---
 
-## 1. Secret Scanner & History Scan Status
+## 1. Secret Scanner & Full-History Scan Results
 
-| Check | Tool / Method | Scope Covered | Result | Notes |
+| Check | Tool / Method | Verification Scope | Result | Notes |
 |---|---|---|---|---|
-| Dedicated Secret Scanner (`gitleaks` / `trufflehog`) | `where.exe gitleaks trufflehog` | Host CLI check | **`Not Installed`** | Install before/via GitHub Actions Secret Scanning + Push Protection |
-| Full Git History & Blob Scan (`git rev-list --all`) | PowerShell contextual scan | All 4 branches, all commits & trees | **0 Live Secrets / 0 OS Usernames / 0 Tailscale IPs** | `d23f7e8..spike/m0-wave1` rewritten locally (`FULL_HISTORY_HITS=0`); refs/codex checkpoints deleted |
-| Archived Verifier `raw-report.md` Scan | Contextual inspection | `wave1-*`, `trackA-ea1c7b1` | **0 Leaks** | Regex hits were version (`1.100.1`) & checklist labels (`sk-`, `.ts.net`) |
-| `wave0-env/raw/` Inspection | Manual file read | `agy-cli-check.log`, `msvc-rustc-check.log`, `tailscale-check.log` | **Redacted / Safe** | Identifiers & peer IPs previously redacted (`<USER>`, OS/Online summary only) |
-| Binary / PNG Chunk Metadata Audit | Binary header scan | `SKIFF_FINAL_DESIGN/references/*.png` (7 files, ~12.2 MB) & `SP-02` icons | **0 Embedded Chunks (`chunks=[]`)** | No `tEXt`, `iTXt`, `zTXt`, or `eXIf` metadata found |
-| Commit Messages & Spec Integrity | `git log --all`, `git diff main -- SKIFF_FINAL_DESIGN` | All branches | **Clean / Empty Spec Diff** | `SKIFF_FINAL_DESIGN/` unmodified across all branches |
+| Dedicated Secret Scanner | `gitleaks v8.30.1` (SHA-256 verified against official release) | `gitleaks detect --source . --log-opts="--all" --verbose` | **0 Leaks (`exit 0`)** | 8 initial `generic-api-key` hits in historical `SP-03` probe logs/scripts were confirmed synthetic test fixtures (`expected_token_sha256` & `SKIFF_NONCE_*`); explicitly allowlisted in [`.gitleaks.toml`](../../.gitleaks.toml). |
+| Author / Committer Metadata | `git log --all --format="%an <%ae> \|\| %cn <%ce>"` | All 4 branches, all commits | **100% Personal GitHub Metadata** | Zero corporate emails; zero third-party authors. All commits now carry `bestcure <142371692+bestcure@users.noreply.github.com>`. |
+| Contextual PII / Host Hygiene | `git log --all -G` across `--all` | Org domain, OS username, Tailscale IPs, `CLD-026`, workstation paths (`SP-10`/`SP-11`/Wave 0–2) | **0 Unresolved Leaks** | `CLD-026` strings replaced across all commits (`sample-skill-a`, `sample-connector-a`); workstation paths normalized to `<REPO_ROOT>`, `<WORKTREE_ROOT>`, `<TEMP_DIR>`. |
+| `SKIFF_FINAL_DESIGN/` Integrity | `git diff main <branch> -- SKIFF_FINAL_DESIGN` | `develop`, `spike/m0-wave1`, `spike/m0-wave2` | **0 Diffs (`100%` Preserved)** | Normative spec & references unmodified across all branches. |
+| Binary / PNG Metadata Audit | Binary chunk parser | `SKIFF_FINAL_DESIGN/references/*.png` (7 files, ~12.2 MB) & `SP-02` icons | **0 Embedded Metadata Chunks (`chunks=[]`)** | No EXIF, XMP, `tEXt`, `iTXt`, or `zTXt` metadata; visual content audit below flagged corporate org label inside pixel raster. |
 
 ---
 
-## 2. Pre-Public Blockers Identified (Must Resolve Before `git push`)
+## 2. UI Mockup Visual Content Audit (`SKIFF_FINAL_DESIGN/references/*.png`) — User Decision Gate
 
-1. **Author & Committer Metadata (`[BLOCKER — Approval Required to Rewrite]`)**:
-   - Historical commits on `main`, `develop`, `spike/m0-wave1`, and early `spike/m0-wave2` (`d23f7e8..639237b`) currently carry a corporate display name and corporate email domain (whereas Wave 2 Round 2/3 commits `4d44a80..faa53f1` and upcoming `spike/m0-wave1` commits use `bestcure <142371692+bestcure@users.noreply.github.com>`).
-   - GitHub user profile (`gh api user` for `bestcure`) also currently carries the same display name suffix (`company: null`).
-   - **Action Needed Before Push**: User approval to run [`public-repo-author-migration-plan.md`](public-repo-author-migration-plan.md) rewriting all 4 branches cleanly so every commit uses `bestcure <142371692+bestcure@users.noreply.github.com>`.
-2. **Residual Environment Sample Strings (`CLD-026` — `spike/m0/SP-03/test-classifier.mjs`)**:
-   - Line 290+ of [`spikes/m0/SP-03/test-classifier.mjs`](../../spikes/m0/SP-03/test-classifier.mjs) contains 2 unit-test fixture strings derived from actual user environment names (`sample-skill-a`, `sample-connector-a` in synthetic sanitizer test). Track A preserved exact verified tree equivalence, so replacing those 2 sample strings with synthetic placeholders (`sample-skill-a`, `sample-connector-a`) and propagating cleanly before public push is recommended.
-3. **GitHub References Mockup Attribution / AI Concept Notice (`SKIFF_FINAL_DESIGN/references/`)**:
-   - Contains 7 large PNG concept mockups (`1.64–1.83 MB` each, `~12.2 MB` total) generated during initial Skiff design conversations (`references/README.md`). Confirm public open-source sharing permission for those concept mockups (and keep large-binary Git history minimal / consider whether PNGs remain directly in Git vs Releases).
+All 7 AI-generated concept PNGs (~12.2 MB total) were visually inspected prior to public release:
+
+| Finding | Scope | Risk | Recommended Action |
+|---|---|---|---|
+| **Corporate GitHub Org Slug Rendered in Raster Pixels** | `a_detailed_realistic_dark_mode_desktop_applicatio.png` (`Project Inspector` mockup) renders `<CORP_ORG>-git/<SAMPLE_PROJECT>` and `Company PC` | **Medium–High Privacy / Identity Leak** | **Exclude or replace** before initial public push (do NOT publish unedited image to public repo). |
+| **First Name & Internal-Style Project Names in Mockups** | All 7 PNGs render `<SAMPLE_USER>`, `Company PC`, `<SAMPLE_PROJECT>`/`<SAMPLE_PROJECT>`/`<SAMPLE_PROJECT>`/`<SAMPLE_PROJECT>`/`<SAMPLE_PROJECT>`/`<SAMPLE_PROJECT>`, `https://dev.<SAMPLE_PROJECT>/dashboard` | **Low–Medium Identity / Size (12.2 MB) Concern** | Recommend **excluding all 7 PNGs from initial public push** (keeping text specification & `README` completely intact) unless user approves curated sanitized replacements (`SKIFF_FINAL_DESIGN/` remains untouched pending user instruction). |
 
 ---
 
@@ -36,16 +33,12 @@
 
 | Category | Status | Items |
 |---|---|---|
-| **Public-Safe Candidates** | Tracked & Audited | `SKIFF_FINAL_DESIGN/`, `docs/`, `spikes/m0/` (`src/`, `tests/`, `report.md`, sanitized `raw/`), `.orchestration/` scripts/prompts/`STATUS.md`/`SUMMARY.md`/clean `raw-report.md`, OSS drafts (`README.md`, `LICENSE`, etc.) |
-| **Excluded Local-Only Data** | Untracked / `.gitignore`d / Outside Repo | `..\skiff-pre-rewrite-backup.bundle`, `spikes/m0/SP-03/tmp/local-raw-backup/`, `.orchestration/reports/**/raw-stream.jsonl`, `raw-events.jsonl`, `raw-stderr.log`, `tmp/`, `target/`, `node_modules/`, `dist/`, `test-results/`, `"Claude outputs/"` |
+| **Public-Safe Candidates** | Tracked & Audited | `SKIFF_FINAL_DESIGN/` *(subject to §2 decision on 7 `references/*.png`)*, `docs/`, `spikes/m0/`, `.orchestration/`, `.gitleaks.toml`, `README.md`, `LICENSE` (`Apache-2.0` candidate), `THIRD_PARTY_NOTICES.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `.github/` |
+| **Excluded Local-Only Data** | Outside Repo / `.gitignore`d / Deleted | `..\skiff-pre-public-rewrite-backup.bundle`, `..\skiff-local-originals\`, `.orchestration/reports/**/raw-stream.jsonl` · `raw-events.jsonl` · `raw-stderr.log`, `tmp/`, `target/`, `node_modules/`, `dist/`, `test-results/`, `"Claude outputs/"` |
 
 ---
 
-## 4. Third-Party Dependency & License Compatibility (`Apache-2.0` Candidate)
+## 4. License & Third-Party Notices
 
-| Component / Crate / Package | Ecosystem | License (Typical / Cargo-NPM) | `Apache-2.0` Compatibility | Notes |
-|---|---|---|---|---|
-| `tauri`, `tauri-build`, `tokio`, `serde`, `serde_json`, `sqlx`, `sha2`, `uuid`, `windows-sys`, `portable-pty` | Rust / Cargo | `Apache-2.0` / `MIT` | **Compatible** | Permissive dual or Apache-2.0/MIT |
-| `git2` + `libgit2-sys` (`libgit2 1.8.1`) | Rust / C | `MIT` / `Apache-2.0` (`git2` wrapper) + **`GPL-2.0-only WITH GCC-exception-3.1` / Linking Exception** (`libgit2`) | **Conditional Review Required** | Check `libgit2` linking exception vs Apache-2.0 notice obligations (`Cargo.lock` currently only tracked in PoC spikes; no release binary distributed yet) |
-| `react`, `react-dom`, `vite`, `typescript`, `dockview`, `@xterm/xterm`, `pngjs` | npm / pnpm | `MIT` / `Apache-2.0` | **Compatible** | Permissive licenses |
-| `@playwright/test` | npm / pnpm | `Apache-2.0` | **Compatible** | Dev/test dependency only |
+- **Skiff Source License Candidate**: `Apache-2.0` ([`LICENSE`](../../LICENSE) — final confirmation pending user approval).
+- **Third-Party Matrix**: Documented in [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md). `git2`/`libgit2` (`GPL-2.0-only WITH GCC-exception-3.1` / Linking Exception) remains provisional under active `gix` comparison (`DEC-003`).
