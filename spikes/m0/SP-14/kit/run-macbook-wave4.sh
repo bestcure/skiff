@@ -31,15 +31,45 @@ trap cleanup EXIT
 mkdir -p "$OUT_DIR" "$TEMP_STAGE"
 
 sanitize_stream() {
-  sed -E \
-    -e "s|$HOME|<MAC_USER_HOME>|g" \
-    -e "s|$REPO_ROOT|<REPO_ROOT>|g" \
-    -e "s|$USER_RAW|<MAC_USER>|g" \
-    -e "s|$HOST_NAME_RAW|<MAC_HOSTNAME>|g" \
-    -e 's|100\.[0-9]+\.[0-9]+\.[0-9]+|<TAILNET_IP>|g' \
-    -e 's|192\.168\.[0-9]+\.[0-9]+|<LAN_IP>|g' \
-    -e 's|10\.[0-9]+\.[0-9]+\.[0-9]+|<LAN_IP>|g' \
-    -e 's|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]+\.[0-9]+|<LAN_IP>|g'
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$HOME" "$REPO_ROOT" "$USER_RAW" "$HOST_NAME_RAW" <<'PY'
+import re, sys
+
+home_dir, repo_root, user_name, host_name = sys.argv[1:5]
+data = sys.stdin.read()
+
+# Ordered longest-first literal substitutions (`re.escape` avoids regex metacharacter issues)
+literal_pairs = [
+    (repo_root, "<REPO_ROOT>"),
+    (home_dir, "<MAC_USER_HOME>"),
+]
+for val, repl in sorted(literal_pairs, key=lambda x: len(x[0]), reverse=True):
+    if val:
+        data = re.sub(re.escape(val), repl, data)
+
+for val, repl in [(host_name, "<MAC_HOSTNAME>"), (user_name, "<MAC_USER>")]:
+    if val and len(val) >= 3:
+        data = re.sub(r"\b" + re.escape(val) + r"\b", repl, data)
+
+# Tailnet hostnames, IPv4 LAN/CGNAT (with word boundaries), and IPv6 ULA/Tailnet/link-local
+data = re.sub(r"\b[A-Za-z0-9.-]+\.ts\.net\b", "<TAILNET_HOST>", data)
+data = re.sub(r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b", "<TAILNET_IP>", data)
+data = re.sub(r"\b192\.168\.\d{1,3}\.\d{1,3}\b", "<LAN_IP>", data)
+data = re.sub(r"\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", "<LAN_IP>", data)
+data = re.sub(r"\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b", "<LAN_IP>", data)
+data = re.sub(r"(?i)\b(?:fd[0-9a-f]{2}|fe80):[0-9a-f:]{2,}\b", "<IPV6_PRIVATE>", data)
+data = re.sub(r"(?:/private)?/var/folders/[^\s\"']+|<MAC_USER_HOME>/Library/[^\s\"']+", "<MAC_TMP_PATH>", data)
+
+sys.stdout.write(data)
+PY
+  else
+    sed -E \
+      -e "s#$REPO_ROOT#<REPO_ROOT>#g" \
+      -e "s#$HOME#<MAC_USER_HOME>#g" \
+      -e 's#100\.[0-9]+\.[0-9]+\.[0-9]+#<TAILNET_IP>#g' \
+      -e 's#192\.168\.[0-9]+\.[0-9]+#<LAN_IP>#g' \
+      -e 's#172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]+\.[0-9]+#<LAN_IP>#g'
+  fi
 }
 
 echo "=== 1. Prerequisite & Tool Version Check (Read-Only) ==="

@@ -74,6 +74,6 @@ async fn main() {
     println!("Press Ctrl+C to stop host cleanly.");
 
     let _ = tokio::signal::ctrl_c().await;
-    host.shutdown_sync();
+    host.shutdown().await;
     println!("SP14 Host stopped cleanly.");
 }

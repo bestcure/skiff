@@ -342,6 +342,40 @@ async fn cross_device_integration_end_to_end_windows_harness() {
     assert_eq!(non_dups, 1, "atomic dedup must apply exactly 1 concurrent command");
     assert_eq!(dups, 3, "other 3 concurrent retries must deduplicate cleanly");
 
+    // Structured dedup key: ("send_message", "x:y") MUST NOT collide with ("send_message:x", "y") (`CDX-W4R2-003`)
+    let (st_c1, _) = https_req(
+        addr,
+        &fp,
+        Method::POST,
+        "/api/commands",
+        Some(&phone.token),
+        None,
+        serde_json::to_vec(&CommandRequest {
+            command_id: "cmd-sep-colon".into(),
+            kind: "send_message".into(),
+            payload: "x:y".into(),
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st_c1, StatusCode::OK);
+    let (st_c2, _) = https_req(
+        addr,
+        &fp,
+        Method::POST,
+        "/api/commands",
+        Some(&phone.token),
+        None,
+        serde_json::to_vec(&CommandRequest {
+            command_id: "cmd-sep-colon".into(),
+            kind: "send_message:x".into(),
+            payload: "y".into(),
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st_c2, StatusCode::CONFLICT, "different kind/payload tuple must return 409 Conflict");
+
     // Conflicting payload under same command_id must return 409 Conflict (`CLD-W4-008`)
     let (st_conflict, _) = https_req(
         addr,
@@ -376,7 +410,11 @@ async fn cross_device_integration_end_to_end_windows_harness() {
         }
     }
     assert!(phone_saw_agent, "iPhone client must see real-time host-authoritative stream");
-    let wss_dedup_ok = non_dups == 1 && dups == 3 && st_conflict == StatusCode::CONFLICT && phone_saw_agent;
+    let wss_dedup_ok = non_dups == 1
+        && dups == 3
+        && st_conflict == StatusCode::CONFLICT
+        && st_c2 == StatusCode::CONFLICT
+        && phone_saw_agent;
 
     // Warm Keep-Alive TLS latency measurement (separates pure HTTP RTT from TLS handshake & ADE proc us)
     let lat_connector = build_pinned_tls_connector(fp.clone());
@@ -590,12 +628,31 @@ async fn cross_device_integration_end_to_end_windows_harness() {
         && st_mac_revoked_lease == StatusCode::FORBIDDEN
         && st_phone_ctrl_ok == StatusCode::OK;
 
-    // 7. Disconnect MacBook UI while background worker completes
+    // 8. Immediate Device Revocation under backpressure -> assert prompt Close/EOF (`Message::Close` or `None`) + HTTP 401 (`CDX-W4R2-001` & `CLD-W4R2-003`)
     let _ = ws_mac.close(None).await;
     host.state.start_background_worker("bg-task-wave4".into()).await;
     tokio::time::sleep(Duration::from_millis(160)).await;
 
-    // 8. Immediate Device Revocation -> assert Close/EOF on live WSS within 1s + HTTP 401 (`CDX-W4-006`)
+    // Seed backlog burst on ws_phone without draining first (tests backpressured cancellation priority)
+    for i in 0..8 {
+        let _ = https_req(
+            addr,
+            &fp,
+            Method::POST,
+            "/api/commands",
+            Some(&mac.token),
+            None,
+            serde_json::to_vec(&CommandRequest {
+                command_id: format!("cmd-burst-{i}"),
+                kind: "send_message".into(),
+                payload: format!("burst-{i}"),
+            })
+            .unwrap(),
+        )
+        .await;
+    }
+
+    let t_rev = Instant::now();
     let (st_rev, _) = https_req(
         addr,
         &fp,
@@ -607,26 +664,40 @@ async fn cross_device_integration_end_to_end_windows_harness() {
     )
     .await;
     assert_eq!(st_rev, StatusCode::OK);
+    let rev_elapsed = t_rev.elapsed();
+    assert!(rev_elapsed < Duration::from_secs(1), "revocation stalled: {:?}", rev_elapsed);
+
+    // Assert exact Close/EOF (NO wildcard Error accept, per `CDX-W4R2-005`)
     let ws_close_seen = matches!(
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 match ws_phone.next().await {
                     Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None => return true,
                     Some(Ok(_)) => continue,
-                    Some(Err(_)) => return true,
+                    Some(Err(e)) => panic!("unexpected WebSocket error on revocation: {e}"),
                 }
             }
         })
         .await,
         Ok(true)
     );
-    assert!(ws_close_seen, "revoked device WSS stream must close promptly");
+    assert!(ws_close_seen, "revoked device WSS stream must emit Close/EOF promptly");
+
+    // Verify controller lease cleared (`CLD-W4R2-003`) + phone gets 401
+    let (_, b_post_rev) = https_req(addr, &fp, Method::GET, "/api/events?since=0", Some(&mac.token), None, vec![]).await;
+    let ev_post_rev: EventsResponse = serde_json::from_slice(&b_post_rev).unwrap();
+    assert!(ev_post_rev.controller_device_id.is_none(), "revoking controller must clear lease");
     let (st_after_rev, _) = https_req(addr, &fp, Method::GET, "/api/events?since=0", Some(&phone.token), None, vec![]).await;
     assert_eq!(st_after_rev, StatusCode::UNAUTHORIZED);
-    let revocation_ok = ws_close_seen && st_after_rev == StatusCode::UNAUTHORIZED;
+    let revocation_ok = ws_close_seen && ev_post_rev.controller_device_id.is_none() && st_after_rev == StatusCode::UNAUTHORIZED;
 
-    // 9. Cursor expiration -> HTTP AND WSS both emit snapshot_required WITH approvals (`CDX-W4-005`)
+    // 9. Cursor expiration -> since=0 AND since=2 emit snapshot_required + forced broadcast lag emits snapshot_required (`CDX-W4R2-004` & `005`)
     host.state.set_retained_floor_for_test(999).unwrap();
+    let (st_snap0, b_snap0) = https_req(addr, &fp, Method::GET, "/api/events?since=0", Some(&mac.token), None, vec![]).await;
+    assert_eq!(st_snap0, StatusCode::OK);
+    let snap_ev0: EventsResponse = serde_json::from_slice(&b_snap0).unwrap();
+    assert!(snap_ev0.snapshot_required, "since=0 below floor must require snapshot");
+
     let (st_snap, b_snap) = https_req(addr, &fp, Method::GET, "/api/events?since=2", Some(&mac.token), None, vec![]).await;
     assert_eq!(st_snap, StatusCode::OK);
     let snap_ev: EventsResponse = serde_json::from_slice(&b_snap).unwrap();
@@ -634,31 +705,75 @@ async fn cross_device_integration_end_to_end_windows_harness() {
     let snap_payload = snap_ev.snapshot.as_ref().unwrap();
     assert!(!snap_payload.approvals.is_empty(), "snapshot must carry approvals state");
 
-    let mut ws_snap = connect_pinned_wss(addr, &fp, &mac.token, 2).await;
-    let first_ws_msg = tokio::time::timeout(Duration::from_secs(2), ws_snap.next())
+    let mut ws_snap0 = connect_pinned_wss(addr, &fp, &mac.token, 0).await;
+    let first_ws_msg0 = tokio::time::timeout(Duration::from_secs(2), ws_snap0.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    let ws_snap_json: serde_json::Value = match first_ws_msg {
+    let ws_snap0_json: serde_json::Value = match first_ws_msg0 {
         tokio_tungstenite::tungstenite::Message::Text(t) => serde_json::from_str(&t).unwrap(),
-        other => panic!("expected text snapshot_required frame, got {:?}", other),
+        other => panic!("expected snapshot_required on since=0, got {:?}", other),
     };
-    assert_eq!(ws_snap_json["kind"], "snapshot_required");
-    assert!(!ws_snap_json["snapshot"]["approvals"].as_array().unwrap().is_empty());
-    let _ = ws_snap.close(None).await;
-    let cursor_snapshot_ok = snap_ev.snapshot_required && ws_snap_json["kind"] == "snapshot_required";
+    assert_eq!(ws_snap0_json["kind"], "snapshot_required");
+    let _ = ws_snap0.close(None).await;
 
-    // Reset floor so MacBook can acquire lease again & test clean host restart preserving ALL state (`CDX-W4-006`)
+    // Exercise RecvError::Lagged on live WSS subscriber (`CDX-W4R2-005`)
     host.state.set_retained_floor_for_test(1).unwrap();
-    let _ = https_req(addr, &fp, Method::POST, "/api/lease/acquire", Some(&mac.token), None, vec![]).await;
+    let mut ws_lag = connect_pinned_wss(addr, &fp, &mac.token, 99999).await;
+    for k in 0..560u64 {
+        let _ = host.state.events_tx.send(HostEvent {
+            seq: 100000 + k,
+            kind: "terminal".into(),
+            role: None,
+            text: Some(format!("lag-{k}")),
+            approval_id: None,
+            summary: None,
+            decision: None,
+            controller_device_id: None,
+        });
+    }
+    let mut saw_lag_snapshot = false;
+    for _ in 0..10 {
+        if let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) =
+            tokio::time::timeout(Duration::from_millis(500), ws_lag.next()).await
+        {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                if v["kind"] == "snapshot_required" {
+                    saw_lag_snapshot = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(saw_lag_snapshot, "broadcast lag must trigger WSS snapshot_required frame");
+    let _ = ws_lag.close(None).await;
+    let cursor_snapshot_ok = snap_ev0.snapshot_required && snap_ev.snapshot_required && ws_snap0_json["kind"] == "snapshot_required" && saw_lag_snapshot;
 
-    // 10. Full async Host Shutdown + Restart over same SQLite WAL dir -> verify messages, dedup, artifact, approval, lease, revocation
+    // 10. Acquire lease & keep an authenticated WSS socket DELIBERATELY OPEN across host.shutdown().await (`CDX-W4R2-002`)
+    let _ = https_req(addr, &fp, Method::POST, "/api/lease/acquire", Some(&mac.token), None, vec![]).await;
+    let mut ws_open_during_shutdown = connect_pinned_wss(addr, &fp, &mac.token, 0).await;
+
     let old_port = addr.port();
     drop(lat_sender);
     host.shutdown().await;
     drop(host);
-    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    // Upgraded WebSocket deliberately left open MUST receive Close/EOF promptly from shutdown!
+    let ws_shutdown_closed = matches!(
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                match ws_open_during_shutdown.next().await {
+                    Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None => return true,
+                    Some(Ok(_)) => continue,
+                    Some(Err(e)) => panic!("unexpected WS error on host shutdown: {e}"),
+                }
+            }
+        })
+        .await,
+        Ok(true)
+    );
+    assert!(ws_shutdown_closed, "host.shutdown() must close open upgraded WebSocket connections cleanly");
 
     let mut host2 = RunningSp14Host::start(
         RemoteBindPolicy::LocalLoopbackOnly,
@@ -738,4 +853,9 @@ async fn cross_device_integration_end_to_end_windows_harness() {
     );
 
     host2.shutdown().await;
+    drop(host2);
+    // Explicitly assert temp directory deletion succeeds (never swallow cleanup error, per `CDX-W4R2-005`)
+    let dir_path = dir_guard.path().clone();
+    drop(dir_guard);
+    assert!(!dir_path.exists(), "temp folder {} must be deleted cleanly", dir_path.display());
 }

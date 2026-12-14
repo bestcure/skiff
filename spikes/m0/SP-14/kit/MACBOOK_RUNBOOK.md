@@ -58,8 +58,8 @@ SKIFF_CERT_SHA256="<DISPOSABLE_CERT_SHA256_PIN>" \
 ./spikes/m0/SP-14/kit/run-macbook-wave4.sh
 ```
 
-Results automatically collect outside the repository under `/tmp/skiff-wave4-macbook-results/` (override with `OUT_DIR=...`), with `$HOME`, hostname, username, Tailnet IPs, and LAN IPs masked cleanly.
-- `00-prereqs.txt`, `01-tailscale-mode.json`, `02-matrix.txt`, `sp01..sp13*.log`, `03-sp14-cross-device.json`
+Results automatically collect outside the repository under `${TMPDIR:-/tmp}/skiff-wave4-macbook-results/` (override with `OUT_DIR=...`), with repo paths, `$HOME`, hostname, username, `.ts.net` domains, Tailnet/LAN IPv4, and private/link-local IPv6 addresses masked cleanly:
+- `00-prereqs.txt`, `01-tailscale-mode.json`, `02-matrix.txt`, `sp01..sp12*.log`, `03-sp14-cross-device.json` (`sp13-recovery-posix` is recorded as `SKIPPED (BLOCKED)` in `02-matrix.txt` with no `sp13` run log).
 
 ### Step C — Interactive MacBook Checks (~15 min)
 1. Open `https://<WINDOWS_TAILNET_OR_LAN_IP>:8443` in MacBook browser, enter **Pairing Code #2**, verify:

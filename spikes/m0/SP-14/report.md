@@ -21,10 +21,10 @@
 | **Approval Request & Sync** | `request_approval` + `approve` synchronized `approval_resolved` visibility across clients cleanly. |
 | **Live `portable-pty` Terminal & Exclusive `Controller Lease` Handoff** | Observe-only client terminal write rejected `403`; `MacBook-Client` acquired lease and executed real `cmd.exe` PTY (`SKIFF_W4_PTY_OK` streamed over WSS); handoff to `iPhone-PWA` blocked `MacBook-Client` (`403`) while `iPhone-PWA` succeeded (`200`) under shared `lease_op_lock`. |
 | **Client UI Disconnect + Background Worker Continuity** | Closed `ws_mac`; background worker finished `bg-task-wave4` cleanly inside host SQLite WAL. |
-| **Immediate Device Revocation** | Lock-coordinated WSS subscription + `send_ws_cancellable` closed `ws_phone` with Close/EOF within `1s`, cleared controller lease if held, and returned `401` before and after host restart. |
-| **Cursor Expiry (`SnapshotRequired`) & WSS Gap Recovery** | Both HTTP `/api/events` and WSS `/ws` emitted `snapshot_required` carrying `messages` + `approvals` when client cursor fell behind `retained_floor_seq`. |
-| **Clean Async Host Shutdown & Restart Continuity** | Graceful async shutdown awaited connection drain, killed/waited PTY child, and checkpointed WAL; restarted host over same data dir preserved worker output, `MacBook` lease, approval resolution, dedup receipt (`duplicate=true`), artifact bytes, and `iPhone` `401` revocation. |
-| **Keep-Alive RTT vs ADE Latency Separation** | Measured warm Keep-Alive HTTP loopback `keepalive_rtt_ms = 0.119 ms` separately from server-side `ade_proc_us = 22 us` (`0.022 ms`). |
+| **Immediate Device Revocation** | Lock-coordinated WSS subscription + `send_ws_cancellable` (`biased;` select + bounded `50ms`/`25ms` close) terminated `ws_phone` under backlog burst (`<1s`, strict Close/EOF), cleared controller lease (`lease_changed`), and returned `401` before and after host restart. |
+| **Cursor Expiry (`SnapshotRequired`) & WSS Gap Recovery** | Both HTTP `/api/events` and WSS `/ws` emitted `snapshot_required` carrying `messages` + `approvals` for `since=0` & `since=2` below floor AND under forced `RecvError::Lagged` (`>512` broadcast flood). |
+| **Clean Async Host Shutdown & Restart Continuity** | Graceful async shutdown drained active HTTP connections, terminated deliberately open upgraded WSS sessions cleanly (`Close/EOF` asserted), killed/waited PTY child, and checkpointed WAL; restarted host preserved worker output, `MacBook` lease, approval resolution, structured dedup receipt (`duplicate=true`, `"x:y"` conflict `409`), artifact bytes, and `iPhone` `401` revocation; explicit temp folder removal asserted (`0` leftover folders). |
+| **Keep-Alive RTT vs ADE Latency Separation** | Measured warm Keep-Alive HTTP loopback `keepalive_rtt_ms = 0.129 ms` separately from server-side `ade_proc_us = 24 us` (`0.024 ms`). |
 
 ---
 

@@ -26,9 +26,9 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc, watch, Mutex};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tower::Service;
 use uuid::Uuid;
@@ -224,6 +224,8 @@ pub struct HostState {
     pty: Mutex<Option<PtyHandle>>,
     background_worker_status: Mutex<String>,
     worker_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+    shutdown_rx: watch::Receiver<bool>,
+    ws_session_dones: StdMutex<Vec<oneshot::Receiver<()>>>,
 }
 
 fn init_db(db_path: &Path) -> Result<Connection, String> {
@@ -235,6 +237,7 @@ fn init_db(db_path: &Path) -> Result<Connection, String> {
         "
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = FULL;
+        PRAGMA busy_timeout = 2000;
         PRAGMA foreign_keys = ON;
         CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS pairing_tickets (
@@ -289,7 +292,12 @@ fn init_db(db_path: &Path) -> Result<Connection, String> {
 }
 
 impl HostState {
-    pub fn open(host_id: impl Into<String>, cert_fp: impl Into<String>, data_dir: &Path) -> Result<Arc<Self>, String> {
+    pub fn open(
+        host_id: impl Into<String>,
+        cert_fp: impl Into<String>,
+        data_dir: &Path,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> Result<Arc<Self>, String> {
         std::fs::create_dir_all(data_dir.join("artifacts")).map_err(|e| e.to_string())?;
         let conn = init_db(&data_dir.join("sp14_host.sqlite"))?;
         let (events_tx, _) = broadcast::channel(512);
@@ -304,7 +312,15 @@ impl HostState {
             pty: Mutex::new(None),
             background_worker_status: Mutex::new("Idle".to_string()),
             worker_task: StdMutex::new(None),
+            shutdown_rx,
+            ws_session_dones: StdMutex::new(Vec::new()),
         }))
+    }
+
+    fn register_ws_session(&self) -> (watch::Receiver<bool>, oneshot::Sender<()>) {
+        let (done_tx, done_rx) = oneshot::channel();
+        self.ws_session_dones.lock().unwrap().push(done_rx);
+        (self.shutdown_rx.clone(), done_tx)
     }
 
     fn with_db<F, R>(&self, f: F) -> Result<R, StatusCode>
@@ -411,7 +427,7 @@ impl HostState {
     pub async fn revoke_device(&self, device_id: &str) -> bool {
         let _lease_guard = self.lease_op_lock.lock().await;
         let mut watchers = self.revoke_watchers.lock().await;
-        let changed = self
+        let (changed, cleared_lease_ev) = self
             .with_db(|db| {
                 let tx = db.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
                 let n = tx
@@ -420,16 +436,39 @@ impl HostState {
                         params![device_id],
                     )
                     .unwrap_or(0);
-                // Clear lease if held by the revoked device (`CLD-W4-005`)
-                tx.execute(
-                    "DELETE FROM meta WHERE k = 'controller_device_id' AND v = ?1",
-                    params![device_id],
-                )
-                .unwrap_or(0);
+                let cleared = tx
+                    .execute(
+                        "DELETE FROM meta WHERE k = 'controller_device_id' AND v = ?1",
+                        params![device_id],
+                    )
+                    .unwrap_or(0);
+                let ev = if cleared > 0 {
+                    tx.execute(
+                        "INSERT INTO events (kind, controller_device_id) VALUES ('lease_changed', NULL)",
+                        [],
+                    )
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    Some(HostEvent {
+                        seq: tx.last_insert_rowid() as u64,
+                        kind: "lease_changed".into(),
+                        role: None,
+                        text: None,
+                        approval_id: None,
+                        summary: None,
+                        decision: None,
+                        controller_device_id: None,
+                    })
+                } else {
+                    None
+                };
                 tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                Ok(n > 0)
+                Ok((n > 0, ev))
             })
-            .unwrap_or(false);
+            .unwrap_or((false, None));
+
+        if let Some(ev) = cleared_lease_ev {
+            let _ = self.events_tx.send(ev);
+        }
 
         let entry = watchers
             .entry(device_id.to_string())
@@ -537,7 +576,7 @@ impl HostState {
         *self.background_worker_status.lock().await = format!("Running:{tag}");
         let state = Arc::clone(self);
         let handle = tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            tokio::time::sleep(Duration::from_millis(80)).await;
             let _ = state.append_event(HostEvent {
                 seq: 0,
                 kind: "message".into(),
@@ -565,6 +604,10 @@ impl HostState {
     }
 
     pub async fn cleanup_resources(&self) {
+        let dones: Vec<_> = self.ws_session_dones.lock().unwrap().drain(..).collect();
+        for rx in dones {
+            let _ = tokio::time::timeout(Duration::from_millis(500), rx).await;
+        }
         if let Some(h) = self.worker_task.lock().unwrap().take() {
             h.abort();
             let _ = h.await;
@@ -627,10 +670,14 @@ fn ensure_pty_started_locked(
     let ev_tx = events_tx.clone();
     let db_path = data_dir.join("sp14_host.sqlite");
     let pump_task = tokio::spawn(async move {
+        let conn = Connection::open(&db_path).ok();
+        if let Some(ref c) = conn {
+            let _ = c.execute_batch("PRAGMA busy_timeout = 2000;");
+        }
         while let Some(chunk) = rx.recv().await {
-            if let Ok(conn) = Connection::open(&db_path) {
+            if let Some(ref c) = conn {
                 let _ = HostState::append_event_with_db(
-                    &conn,
+                    c,
                     &ev_tx,
                     HostEvent {
                         seq: 0,
@@ -751,20 +798,21 @@ async fn handle_commands(
     Json(req): Json<CommandRequest>,
 ) -> Result<Json<CommandReceipt>, StatusCode> {
     let (_dev_id, _dev_name) = require_device(&state, &headers).await?;
-    let payload_sha = sha256_hex(format!("{}:{}", req.kind, req.payload).as_bytes());
+    // Unambiguous length-preserving JSON tuple digest (`CDX-W4R2-003`) + explicit stored kind comparison
+    let payload_sha = sha256_hex(&serde_json::to_vec(&(&req.kind, &req.payload)).unwrap());
 
     let (receipt, pending_events) = state.with_db(|db| {
         let tx = db.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let existing: Option<(i64, String)> = tx
+        let existing: Option<(String, String, i64)> = tx
             .query_row(
-                "SELECT seq, payload_sha256 FROM commands WHERE command_id = ?1",
+                "SELECT kind, payload_sha256, seq FROM commands WHERE command_id = ?1",
                 params![req.command_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if let Some((seq, prev_sha)) = existing {
-            if prev_sha != payload_sha {
+        if let Some((prev_kind, prev_sha, seq)) = existing {
+            if prev_kind != req.kind || prev_sha != payload_sha {
                 return Err(StatusCode::CONFLICT);
             }
             return Ok((
@@ -902,7 +950,6 @@ async fn handle_terminal_input(
     headers: HeaderMap,
     Json(req): Json<TerminalInputRequest>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    // Shared authorization boundary (`CDX-W4-004`): check revocation + controller lease + write PTY atomically
     let _lease_guard = state.lease_op_lock.lock().await;
     let (dev_id, _) = require_device(&state, &headers).await?;
     let holder: Option<String> = state.with_db(|db| {
@@ -1016,7 +1063,8 @@ async fn handle_events(
             .optional()
             .unwrap_or(None);
 
-        if since > 0 && since.saturating_add(1) < floor {
+        // Apply gap predicate cleanly even when since == 0 (`CDX-W4R2-004`)
+        if floor > 1 && since.saturating_add(1) < floor {
             let snap = HostState::build_snapshot_from_db(db)?;
             return Ok(Json(EventsResponse {
                 snapshot_required: true,
@@ -1071,7 +1119,6 @@ async fn handle_ws(
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
 
-    // Coordinate token authentication, watch subscription, and live revocation check (`CDX-W4-002`)
     let (dev_id, revoke_rx) = {
         let mut map = state.revoke_watchers.lock().await;
         let (dev_id, _) = state
@@ -1087,23 +1134,42 @@ async fn handle_ws(
         (dev_id, rx)
     };
 
-    Ok(ws.on_upgrade(move |socket| run_ws_session(state, dev_id, since, revoke_rx, socket)))
+    let (host_shutdown_rx, done_tx) = state.register_ws_session();
+    Ok(ws.on_upgrade(move |socket| {
+        run_ws_session(state, dev_id, since, revoke_rx, host_shutdown_rx, done_tx, socket)
+    }))
+}
+
+async fn bounded_close_ws(ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>) {
+    let _ = tokio::time::timeout(Duration::from_millis(50), ws_tx.send(Message::Close(None))).await;
+    let _ = tokio::time::timeout(Duration::from_millis(25), ws_tx.close()).await;
 }
 
 async fn send_ws_cancellable(
     ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     revoke_rx: &mut watch::Receiver<bool>,
+    host_shutdown_rx: &mut watch::Receiver<bool>,
     payload: String,
 ) -> bool {
+    if *revoke_rx.borrow() || *host_shutdown_rx.borrow() {
+        bounded_close_ws(ws_tx).await;
+        return false;
+    }
     tokio::select! {
+        biased;
         changed = revoke_rx.changed() => {
-            if changed.is_ok() && *revoke_rx.borrow() {
-                let _ = ws_tx.send(Message::Close(None)).await;
-                return false;
-            }
+            let _ = changed;
+            bounded_close_ws(ws_tx).await;
             false
         }
-        res = ws_tx.send(Message::Text(payload.into())) => res.is_ok()
+        shut = host_shutdown_rx.changed() => {
+            let _ = shut;
+            bounded_close_ws(ws_tx).await;
+            false
+        }
+        res = tokio::time::timeout(Duration::from_millis(250), ws_tx.send(Message::Text(payload.into()))) => {
+            matches!(res, Ok(Ok(())))
+        }
     }
 }
 
@@ -1112,17 +1178,19 @@ async fn run_ws_session(
     dev_id: String,
     since: u64,
     mut revoke_rx: watch::Receiver<bool>,
+    mut host_shutdown_rx: watch::Receiver<bool>,
+    done_tx: oneshot::Sender<()>,
     socket: WebSocket,
 ) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut bcast_rx = state.events_tx.subscribe();
 
-    if *revoke_rx.borrow() || !state.is_device_active(&dev_id) {
-        let _ = ws_tx.send(Message::Close(None)).await;
+    if *revoke_rx.borrow() || *host_shutdown_rx.borrow() || !state.is_device_active(&dev_id) {
+        bounded_close_ws(&mut ws_tx).await;
+        let _ = done_tx.send(());
         return;
     }
 
-    // Check cursor floor (`CDX-W4-005`): emit snapshot_required over WSS if client cursor fell behind
     let init_payload: Result<Vec<String>, ()> = state
         .with_db(|db| {
             let floor: u64 = db
@@ -1133,7 +1201,7 @@ async fn run_ws_session(
                 )
                 .unwrap_or(1)
                 .max(1) as u64;
-            if since > 0 && since.saturating_add(1) < floor {
+            if floor > 1 && since.saturating_add(1) < floor {
                 let snap = HostState::build_snapshot_from_db(db)?;
                 let msg = serde_json::json!({ "kind": "snapshot_required", "snapshot": snap }).to_string();
                 return Ok(vec![msg]);
@@ -1162,28 +1230,37 @@ async fn run_ws_session(
         })
         .map_err(|_| ());
 
-    let Ok(backlog_msgs) = init_payload else {
-        return;
-    };
-    for msg in backlog_msgs {
-        if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, msg).await {
-            return;
+    if let Ok(backlog_msgs) = init_payload {
+        for msg in backlog_msgs {
+            if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, &mut host_shutdown_rx, msg).await {
+                let _ = done_tx.send(());
+                return;
+            }
         }
     }
 
     loop {
+        if *revoke_rx.borrow() || *host_shutdown_rx.borrow() {
+            bounded_close_ws(&mut ws_tx).await;
+            break;
+        }
         tokio::select! {
+            biased;
             changed = revoke_rx.changed() => {
-                if changed.is_ok() && *revoke_rx.borrow() {
-                    let _ = ws_tx.send(Message::Close(None)).await;
-                    break;
-                }
+                let _ = changed;
+                bounded_close_ws(&mut ws_tx).await;
+                break;
+            }
+            shut = host_shutdown_rx.changed() => {
+                let _ = shut;
+                bounded_close_ws(&mut ws_tx).await;
+                break;
             }
             ev_res = bcast_rx.recv() => {
                 match ev_res {
                     Ok(ev) => {
                         let txt = serde_json::to_string(&ev).unwrap();
-                        if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, txt).await {
+                        if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, &mut host_shutdown_rx, txt).await {
                             break;
                         }
                     }
@@ -1194,7 +1271,7 @@ async fn run_ws_session(
                         });
                         match snap_msg {
                             Ok(msg) => {
-                                if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, msg).await {
+                                if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, &mut host_shutdown_rx, msg).await {
                                     break;
                                 }
                             }
@@ -1213,6 +1290,7 @@ async fn run_ws_session(
             }
         }
     }
+    let _ = done_tx.send(());
 }
 
 pub fn build_router(state: Arc<HostState>) -> Router {
@@ -1282,14 +1360,14 @@ impl RunningSp14Host {
         tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
         let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
 
-        let state = HostState::open("skiff-sp14-host", cert_fp.clone(), data_dir)?;
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let state = HostState::open("skiff-sp14-host", cert_fp.clone(), data_dir, shutdown_rx.clone())?;
         let app = build_router(state.clone());
 
         let listener = TcpListener::bind(SocketAddr::new(bind_ip, port))
             .await
             .map_err(|e| format!("bind failed: {e}"))?;
         let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
-        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         let join = tokio::spawn(async move {
             let mut conns = tokio::task::JoinSet::new();
@@ -1319,12 +1397,17 @@ impl RunningSp14Host {
                                 _ = conn.as_mut() => {}
                                 _ = conn_shutdown.changed() => {
                                     conn.as_mut().graceful_shutdown();
+                                    let _ = tokio::time::timeout(Duration::from_millis(250), conn.as_mut()).await;
                                 }
                             }
                         });
                     }
                 }
             }
+            let _ = tokio::time::timeout(Duration::from_millis(400), async {
+                while conns.join_next().await.is_some() {}
+            })
+            .await;
             conns.abort_all();
             while conns.join_next().await.is_some() {}
         });
@@ -1344,7 +1427,7 @@ impl RunningSp14Host {
             let _ = tx.send(true);
         }
         if let Some(j) = self.join.take() {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), j).await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), j).await;
         }
         self.state.cleanup_resources().await;
     }
