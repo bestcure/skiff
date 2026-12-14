@@ -60,6 +60,33 @@ pub enum RemoteBindPolicy {
     ExplicitRemoteOptIn { bind_ip: IpAddr },
 }
 
+fn is_private_lan_or_tailnet(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            v6.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn reject_if_public_funnel(headers: &HeaderMap) -> Result<(), (StatusCode, &'static str)> {
+    if headers.contains_key("tailscale-funnel-ingress")
+        || headers.contains_key("x-skiff-public-funnel")
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Public internet / Tailscale Funnel ingress refused by host policy",
+        ));
+    }
+    Ok(())
+}
+
 impl RemoteBindPolicy {
     pub fn validate(&self, allow_public_exposure: bool) -> Result<IpAddr, String> {
         if allow_public_exposure {
@@ -70,6 +97,9 @@ impl RemoteBindPolicy {
             RemoteBindPolicy::ExplicitRemoteOptIn { bind_ip } => {
                 if bind_ip.is_unspecified() {
                     return Err("Wildcard 0.0.0.0/:: public interface bind refused; bind explicit Tailscale/LAN/loopback IP".into());
+                }
+                if !is_private_lan_or_tailnet(bind_ip) {
+                    return Err("Globally routable public IP bind refused; only loopback, RFC1918/ULA LAN, or 100.64.0.0/10 Tailnet allowed".into());
                 }
                 Ok(*bind_ip)
             }
@@ -412,13 +442,7 @@ impl HostState {
         headers: &HeaderMap,
         query_token: Option<&str>,
     ) -> Result<(String, String, DeviceRole, watch::Receiver<bool>), (StatusCode, &'static str)> {
-        // Policy guard: refuse Tailscale Funnel / public proxy ingress regardless of token
-        if headers.contains_key("tailscale-funnel-ingress") || headers.contains_key("x-skiff-public-funnel") {
-            return Err((
-                StatusCode::FORBIDDEN,
-                "Public internet / Tailscale Funnel ingress refused by host policy",
-            ));
-        }
+        reject_if_public_funnel(headers)?;
 
         // Security contract: Tailscale identity headers / tailnet source never grant Skiff authorization
         let bearer = headers
@@ -443,8 +467,8 @@ impl HostState {
             .devices
             .get_mut(&device_id)
             .ok_or((StatusCode::UNAUTHORIZED, "Unknown device"))?;
-        if rec.revoked {
-            return Err((StatusCode::UNAUTHORIZED, "Device credential revoked"));
+        if rec.revoked || rec.token_hash != token_hash {
+            return Err((StatusCode::UNAUTHORIZED, "Device credential revoked or mismatched"));
         }
         rec.last_seen_ms = now_ms();
         Ok((
@@ -454,6 +478,16 @@ impl HostState {
             rec.revoke_tx.subscribe(),
         ))
     }
+}
+
+async fn funnel_guard_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if let Err((code, msg)) = reject_if_public_funnel(req.headers()) {
+        return (code, msg).into_response();
+    }
+    next.run(req).await
 }
 
 pub fn build_router(state: Arc<HostState>) -> Router {
@@ -474,7 +508,9 @@ pub fn build_router(state: Arc<HostState>) -> Router {
             .route("/", get(serve_static_index))
             .route("/{*path}", get(serve_static_path));
     }
-    router.with_state(state)
+    router
+        .layer(axum::middleware::from_fn(funnel_guard_middleware))
+        .with_state(state)
 }
 
 async fn serve_static_index(State(state): State<Arc<HostState>>) -> Response {
@@ -502,7 +538,10 @@ fn serve_static_lookup(state: &HostState, key: &str) -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
-async fn get_host_info(State(state): State<Arc<HostState>>) -> Json<serde_json::Value> {
+async fn get_host_info(State(state): State<Arc<HostState>>, headers: HeaderMap) -> Response {
+    if let Err((code, msg)) = reject_if_public_funnel(&headers) {
+        return (code, msg).into_response();
+    }
     Json(serde_json::json!({
         "host_id": state.host_id,
         "host_name": state.host_name,
@@ -511,12 +550,17 @@ async fn get_host_info(State(state): State<Arc<HostState>>) -> Json<serde_json::
         "remote_enabled": state.remote_enabled,
         "tailnet_is_auth": false
     }))
+    .into_response()
 }
 
 async fn complete_pairing(
     State(state): State<Arc<HostState>>,
+    headers: HeaderMap,
     Json(req): Json<PairingCompleteRequest>,
 ) -> Response {
+    if let Err((code, msg)) = reject_if_public_funnel(&headers) {
+        return (code, msg).into_response();
+    }
     let now = now_ms();
     let mut inner = state.inner.lock().await;
     let ticket = match inner.pairing_tickets.get_mut(&req.pairing_code) {
@@ -535,7 +579,11 @@ async fn complete_pairing(
     ticket.used = true;
     let role = ticket.role.clone();
 
-    let device_id = format!("dev-{}", &Uuid::now_v7().simple().to_string()[..12]);
+    // Full 128-bit UUID prevents same-millisecond device_id collisions (CDX-W3-001)
+    let device_id = format!("dev-{}", Uuid::new_v4().simple());
+    if inner.devices.contains_key(&device_id) {
+        return (StatusCode::CONFLICT, "Generated device_id collision; retry pairing").into_response();
+    }
     let raw_token = format!("skf_{}", Uuid::new_v4().simple());
     let token_hash = sha256_hex(raw_token.as_bytes());
     let (revoke_tx, _) = watch::channel(false);
@@ -933,8 +981,23 @@ async fn handle_ws_connection(
 
     for frame in initial_frames {
         let json = serde_json::to_string(&frame).unwrap();
-        if ws_tx.send(Message::Text(json.into())).await.is_err() {
-            return;
+        let send_fut = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            ws_tx.send(Message::Text(json.into())),
+        );
+        tokio::select! {
+            biased;
+            changed = revoke_rx.changed() => {
+                if changed.is_ok() && *revoke_rx.borrow() {
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(50), ws_tx.send(Message::Close(None))).await;
+                    return;
+                }
+            }
+            res = send_fut => {
+                if !matches!(res, Ok(Ok(()))) {
+                    return;
+                }
+            }
         }
     }
 
@@ -992,9 +1055,10 @@ async fn handle_ws_connection(
 
     loop {
         tokio::select! {
+            biased;
             changed = revoke_rx.changed() => {
                 if changed.is_ok() && *revoke_rx.borrow() {
-                    let _ = ws_tx.send(Message::Close(None)).await;
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(50), ws_tx.send(Message::Close(None))).await;
                     break;
                 }
             }
@@ -1002,11 +1066,35 @@ async fn handle_ws_connection(
                 let Some(frame) = maybe_frame else { break; };
                 let delay = state.slow_consumer_delay_ms.load(Ordering::Relaxed);
                 if delay > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    tokio::select! {
+                        biased;
+                        changed = revoke_rx.changed() => {
+                            if changed.is_ok() && *revoke_rx.borrow() {
+                                let _ = tokio::time::timeout(std::time::Duration::from_millis(50), ws_tx.send(Message::Close(None))).await;
+                                break;
+                            }
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(delay)) => {}
+                    }
                 }
                 let json = serde_json::to_string(&frame).unwrap();
-                if ws_tx.send(Message::Text(json.into())).await.is_err() {
-                    break;
+                let write_fut = tokio::time::timeout(
+                    std::time::Duration::from_millis(500),
+                    ws_tx.send(Message::Text(json.into())),
+                );
+                tokio::select! {
+                    biased;
+                    changed = revoke_rx.changed() => {
+                        if changed.is_ok() && *revoke_rx.borrow() {
+                            let _ = tokio::time::timeout(std::time::Duration::from_millis(50), ws_tx.send(Message::Close(None))).await;
+                            break;
+                        }
+                    }
+                    res = write_fut => {
+                        if !matches!(res, Ok(Ok(()))) {
+                            break;
+                        }
+                    }
                 }
             }
             incoming = ws_rx.next() => {

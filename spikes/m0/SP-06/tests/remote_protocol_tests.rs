@@ -3,8 +3,10 @@ use hyper::body::Bytes;
 use hyper::{Method, Request};
 use hyper_util::rt::TokioIo;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, Error as RustlsError, SignatureScheme};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
+use rustls::{ClientConfig, DigitallySignedStruct, Error as RustlsError, ServerConfig, SignatureScheme};
 use sha2::{Digest, Sha256};
 use sp06_remote_protocol::{
     CommandEnvelope, CommandReceipt, DeviceRole, PairingCompleteRequest, PairingCompleteResponse,
@@ -18,6 +20,14 @@ use tokio_rustls::TlsConnector;
 use tokio_tungstenite::client_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+#[derive(Debug)]
+struct RogueCertResolver(Arc<CertifiedKey>);
+impl ResolvesServerCert for RogueCertResolver {
+    fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.0.clone())
+    }
+}
 
 #[derive(Debug)]
 struct PinnedCertVerifier {
@@ -43,30 +53,43 @@ impl ServerCertVerifier for PinnedCertVerifier {
         }
     }
 
+    #[allow(deprecated)]
     fn verify_tls12_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, RustlsError> {
-        Ok(HandshakeSignatureValid::assertion())
+        let provider = rustls::crypto::ring::default_provider();
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &provider.signature_verification_algorithms,
+        )
     }
 
+    #[allow(deprecated)]
     fn verify_tls13_signature(
         &self,
-        _message: &[u8],
-        _cert: &CertificateDer<'_>,
-        _dss: &DigitallySignedStruct,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, RustlsError> {
-        Ok(HandshakeSignatureValid::assertion())
+        let provider = rustls::crypto::ring::default_provider();
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &provider.signature_verification_algorithms,
+        )
     }
 
+    #[allow(deprecated)]
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![
-            SignatureScheme::ECDSA_NISTP256_SHA256,
-            SignatureScheme::RSA_PSS_SHA256,
-            SignatureScheme::ED25519,
-        ]
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 
@@ -147,13 +170,23 @@ async fn wss_connect(
 
 #[tokio::test]
 async fn bind_policy_and_tailnet_auth_isolation() {
-    // Public internet & wildcard 0.0.0.0 & Funnel strictly denied by policy
+    // Public internet, globally routable IP, wildcard 0.0.0.0 & Funnel strictly denied by policy
     assert!(RemoteBindPolicy::LocalLoopbackOnly.validate(true).is_err());
     assert!(RemoteBindPolicy::ExplicitRemoteOptIn {
         bind_ip: "0.0.0.0".parse::<IpAddr>().unwrap(),
     }
     .validate(false)
     .is_err());
+    assert!(RemoteBindPolicy::ExplicitRemoteOptIn {
+        bind_ip: "8.8.8.8".parse::<IpAddr>().unwrap(),
+    }
+    .validate(false)
+    .is_err());
+    assert!(RemoteBindPolicy::ExplicitRemoteOptIn {
+        bind_ip: "100.64.10.2".parse::<IpAddr>().unwrap(),
+    }
+    .validate(false)
+    .is_ok());
     assert!(RemoteBindPolicy::ExplicitRemoteOptIn {
         bind_ip: "127.0.0.1".parse::<IpAddr>().unwrap(),
     }
@@ -164,6 +197,36 @@ async fn bind_policy_and_tailnet_auth_isolation() {
         .await
         .unwrap();
     let fp = &srv.cert_fingerprint_sha256;
+
+    // 0. Over-the-wire cryptographic signature verification: rogue peer presenting copied public cert signed by wrong private key MUST fail TLS handshake
+    let rogue_key_pair = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    #[allow(deprecated)]
+    let wrong_signing_key = rustls::crypto::ring::sign::any_supported_type(
+        &PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(rogue_key_pair.key_pair.serialize_der())),
+    )
+    .unwrap();
+    let rogue_ck = Arc::new(CertifiedKey::new(
+        vec![CertificateDer::from(srv.cert_der.clone())],
+        wrong_signing_key,
+    ));
+    #[allow(deprecated)]
+    let rogue_srv_cfg = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(RogueCertResolver(rogue_ck)));
+    let rogue_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(rogue_srv_cfg));
+    let rogue_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rogue_addr = rogue_listener.local_addr().unwrap();
+    let rogue_task = tokio::spawn(async move {
+        if let Ok((sock, _)) = rogue_listener.accept().await {
+            let _ = rogue_acceptor.accept(sock).await;
+        }
+    });
+    let rogue_res = wss_connect(rogue_addr, fp, "/ws", Some("ignored")).await;
+    assert!(
+        rogue_res.is_err(),
+        "rogue TLS server presenting pinned cert without private key possession MUST fail handshake"
+    );
+    rogue_task.abort();
 
     // 1. Tailnet peer headers WITHOUT Skiff device token MUST fail with 401
     let (st, _) = https_request(
@@ -179,6 +242,28 @@ async fn bind_policy_and_tailnet_auth_isolation() {
     )
     .await;
     assert_eq!(st, 401, "tailnet identity must NEVER substitute for Skiff auth");
+
+    // 1b. Funnel ingress header also denied on pre-auth endpoints (/api/host-info & /api/pairing/complete)
+    let (hi_st, _) = https_request(
+        srv.addr,
+        fp,
+        Method::GET,
+        "/api/host-info",
+        &[("Tailscale-Funnel-Ingress", "1")],
+        vec![],
+    )
+    .await;
+    assert_eq!(hi_st, 403);
+    let (pc_st, _) = https_request(
+        srv.addr,
+        fp,
+        Method::POST,
+        "/api/pairing/complete",
+        &[("Tailscale-Funnel-Ingress", "1")],
+        b"{}".to_vec(),
+    )
+    .await;
+    assert_eq!(pc_st, 403);
 
     // 2. Host certificate pinning verification fails if fingerprint mismatches
     let wrong_fp = "0".repeat(64);
@@ -348,6 +433,126 @@ async fn one_time_pairing_expiry_replay_rbac_and_revocation_e2e_19() {
     .await;
     assert_eq!(after_http, 401);
     assert!(wss_connect(srv.addr, fp, "/ws", Some(&ro_dev.token)).await.is_err());
+
+    // Negative envelope validation assertions (CDX-W3-008 polish)
+    let bad_ver = CommandEnvelope {
+        command_id: "cmd-bad-ver".into(),
+        host_id: srv.state.host_id.clone(),
+        protocol_version: "99".into(),
+        actor_device_id: admin.device_id.clone(),
+        target_id: "bot-main".into(),
+        kind: "ping".into(),
+        payload: serde_json::json!({}),
+    };
+    let (bver_st, _) = https_request(
+        srv.addr,
+        fp,
+        Method::POST,
+        "/api/commands",
+        &[("Authorization", &format!("Bearer {}", admin.token))],
+        serde_json::to_vec(&bad_ver).unwrap(),
+    )
+    .await;
+    assert_eq!(bver_st, 400);
+
+    let bad_host = CommandEnvelope {
+        command_id: "cmd-bad-host".into(),
+        host_id: "host-wrong".into(),
+        protocol_version: PROTOCOL_VERSION.into(),
+        actor_device_id: admin.device_id.clone(),
+        target_id: "bot-main".into(),
+        kind: "ping".into(),
+        payload: serde_json::json!({}),
+    };
+    let (bh_st, _) = https_request(
+        srv.addr,
+        fp,
+        Method::POST,
+        "/api/commands",
+        &[("Authorization", &format!("Bearer {}", admin.token))],
+        serde_json::to_vec(&bad_host).unwrap(),
+    )
+    .await;
+    assert_eq!(bh_st, 409);
+
+    let spoof_actor = CommandEnvelope {
+        command_id: "cmd-spoof-actor".into(),
+        host_id: srv.state.host_id.clone(),
+        protocol_version: PROTOCOL_VERSION.into(),
+        actor_device_id: "dev-other".into(),
+        target_id: "bot-main".into(),
+        kind: "ping".into(),
+        payload: serde_json::json!({}),
+    };
+    let (sp_st, _) = https_request(
+        srv.addr,
+        fp,
+        Method::POST,
+        "/api/commands",
+        &[("Authorization", &format!("Bearer {}", admin.token))],
+        serde_json::to_vec(&spoof_actor).unwrap(),
+    )
+    .await;
+    assert_eq!(sp_st, 403);
+
+    // Concurrent same-millisecond mixed-role pairings never collide (CDX-W3-001)
+    let mut join_set = tokio::task::JoinSet::new();
+    for idx in 0..8usize {
+        let role = if idx % 2 == 0 { DeviceRole::ReadOnly } else { DeviceRole::Full };
+        let t = srv.state.issue_pairing_ticket(role, 30_000, true).await;
+        let addr = srv.addr;
+        let fp_c = fp.to_string();
+        join_set.spawn(async move {
+            let (s, b) = https_request(
+                addr,
+                &fp_c,
+                Method::POST,
+                "/api/pairing/complete",
+                &[],
+                serde_json::to_vec(&PairingCompleteRequest {
+                    pairing_code: t.pairing_code,
+                    device_name: format!("concurrent-{idx}"),
+                })
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(s, 200);
+            serde_json::from_slice::<PairingCompleteResponse>(&b).unwrap()
+        });
+    }
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut conc_devs = Vec::new();
+    while let Some(res) = join_set.join_next().await {
+        let d = res.unwrap();
+        assert!(seen_ids.insert(d.device_id.clone()), "device_id collision detected!");
+        conc_devs.push(d);
+    }
+    assert_eq!(seen_ids.len(), 8);
+
+    // Slow/stalled writer cancellation test (CDX-W3-004): slow delay = 4000ms MUST cancel cleanly in < 1s on revoke!
+    let victim = conc_devs.iter().find(|d| d.role == DeviceRole::ReadOnly).unwrap();
+    let tail_seq = srv.state.emit_event("pre_stall", "bot-main", serde_json::json!({})).await.seq;
+    srv.state.slow_consumer_delay_ms.store(4000, std::sync::atomic::Ordering::Relaxed);
+    let mut stalled_ws = wss_connect(srv.addr, fp, &format!("/ws?cursor={tail_seq}"), Some(&victim.token)).await.unwrap();
+    srv.state.emit_event("slow_trigger", "bot-main", serde_json::json!({})).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let t_rev = Instant::now();
+    let (rv_st, _) = https_request(
+        srv.addr,
+        fp,
+        Method::POST,
+        &format!("/api/devices/{}/revoke", victim.device_id),
+        &[("Authorization", &format!("Bearer {}", admin.token))],
+        vec![],
+    )
+    .await;
+    assert_eq!(rv_st, 204);
+    let cancelled_frame = tokio::time::timeout(Duration::from_millis(1000), stalled_ws.next())
+        .await
+        .expect("revocation MUST interrupt blocked slow writer within 1s instead of waiting 4s");
+    assert!(matches!(cancelled_frame, Some(Ok(WsMsg::Close(_))) | None));
+    assert!(t_rev.elapsed() < Duration::from_secs(1));
+    srv.state.slow_consumer_delay_ms.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[tokio::test]

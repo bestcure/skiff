@@ -33,12 +33,12 @@ async function startTestHost() {
   return { child, info };
 }
 
-test("SP-07 remote-first mobile PWA flow on 390x844 emulation", async ({ page }) => {
+test("SP-07 remote-first mobile PWA flow on 390x844 emulation", async ({ page, context }) => {
   const { child, info } = await startTestHost();
   try {
     await page.goto(info.url, { waitUntil: "networkidle" });
 
-    // 1. Secure Context, PWA Manifest & Service Worker
+    // 1. Secure Context, PWA Manifest & Service Worker & Normative Palette (#17171c / #c5c8ed)
     const pwaState = await page.evaluate(async () => {
       const reg = await navigator.serviceWorker.ready;
       const manifestResp = await fetch("/manifest.webmanifest");
@@ -46,7 +46,7 @@ test("SP-07 remote-first mobile PWA flow on 390x844 emulation", async ({ page })
       return {
         isSecureContext: window.isSecureContext,
         swActive: Boolean(reg && reg.active),
-        manifestOk: manifestResp.ok && manifest.display === "standalone" && manifest.theme_color === "#8f7cff",
+        manifestOk: manifestResp.ok && manifest.display === "standalone" && manifest.theme_color === "#c5c8ed",
         noHorizontalOverflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
         bgColor: getComputedStyle(document.body).backgroundColor,
       };
@@ -55,9 +55,9 @@ test("SP-07 remote-first mobile PWA flow on 390x844 emulation", async ({ page })
     expect(pwaState.swActive).toBe(true);
     expect(pwaState.manifestOk).toBe(true);
     expect(pwaState.noHorizontalOverflow).toBe(true);
-    expect(pwaState.bgColor).toBe("rgb(18, 16, 26)"); // #12101a Lavender Dark canvas
+    expect(pwaState.bgColor).toBe("rgb(23, 23, 28)"); // #17171c normative Lavender Dark canvas
 
-    // 2. Mobile pairing authentication (unauthenticated commands not possible; invalid code denied)
+    // 2. Mobile pairing authentication (invalid code denied)
     await page.fill("#pairing-code-input", "PAIR-INVALID");
     await page.click("#pair-btn");
     await expect(page.locator("#auth-error")).toContainText("Pairing denied");
@@ -88,29 +88,33 @@ test("SP-07 remote-first mobile PWA flow on 390x844 emulation", async ({ page })
     });
     expect(alignment.userLeft).toBeGreaterThan(alignment.agentLeft);
 
-    // 4. Overview tab: Approval (non-optimistic server confirmation) + Tasks + Host Selector
+    // 4. Overview tab: Approval (non-optimistic server confirmation) + Tasks + Fixture Host Selector
     await page.click('button[data-tab="overview"]');
     await expect(page.locator("#task-list")).toContainText("Analyze repository status");
     const approveBtn = page.locator('button[data-approve-id="apr-initial-1"]');
     await approveBtn.click();
     await expect(page.locator(".apr-status").first()).toHaveText("approved");
 
-    // 5. Disconnect -> Offline Draft -> Reconnect -> Deduplicated Single Delivery
-    await page.click('button[data-tab="bots"]');
-    await page.click("#toggle-offline-btn"); // Go Offline
-    await expect(page.locator("#conn-status")).toHaveText("Offline");
-    await expect(page.locator("#offline-banner")).toBeVisible();
+    await page.selectOption("#host-select", "backup");
+    await expect(page.locator("#offline-banner")).toContainText("Demo fixture host unavailable");
+    await page.selectOption("#host-select", "primary");
 
-    await page.fill("#msg-input", "Queued offline draft");
+    // 5. Real network interruption (CDX-W3-005): abort /api/commands BEFORE click -> draft preserved, then restored -> flushed once with dedup
+    await page.click('button[data-tab="bots"]');
+    await page.route("**/api/commands", (route) => route.abort("failed"));
+    await page.fill("#msg-input", "Draft submitted during real transport loss");
     await page.click("#send-btn");
+
+    await expect(page.locator("#conn-status")).toHaveText("Offline");
     await expect(page.locator("#draft-count")).toHaveText("1");
 
-    await page.click("#toggle-offline-btn"); // Reconnect
-    await expect(page.locator("#conn-status")).toHaveText("Connected");
+    // Restore network and trigger reconnect/flush (simulates browser online event + WS reconnect)
+    await page.unroute("**/api/commands");
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
     await expect(page.locator("#draft-count")).toHaveText("0");
     await expect(page.locator(".msg-user")).toHaveCount(2);
 
-    // Confirm host deduplicated the retry cleanly & Settings reports NO_LOCAL_CLI
     const diagCheck = await page.evaluate(() => ({
       dedup: window.__skiffMobileState.dedupReplayObserved,
       noOverflow: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
@@ -118,12 +122,13 @@ test("SP-07 remote-first mobile PWA flow on 390x844 emulation", async ({ page })
     expect(diagCheck.dedup).toBe(true);
     expect(diagCheck.noOverflow).toBe(true);
 
-    // 6. Simulated mobile background/foreground resume sync
+    // 6. Simulated mobile foreground resume sync
     await page.click("#sim-bg-btn");
     await page.click('button[data-tab="settings"]');
     await expect(page.locator("#diag-json")).toContainText('"swRegistered": true');
     await expect(page.locator("#diag-json")).toContainText('"localCliExecution": "NOT_SUPPORTED_ON_MOBILE"');
   } finally {
+    fs.rmSync(path.resolve("./raw/sample-upload.txt"), { force: true });
     child.kill("SIGTERM");
   }
 });

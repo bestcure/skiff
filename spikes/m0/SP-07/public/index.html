@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#12101a" />
+  <meta name="theme-color" content="#17171c" />
   <title>Skiff Mobile (Remote-First PWA Spike)</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="stylesheet" href="/styles.css" />
@@ -19,14 +19,14 @@
       <div class="host-controls">
         <select id="host-select" aria-label="Active Host">
           <option value="primary">Primary Host (Remote Opt-In)</option>
-          <option value="backup">Secondary Host (Offline)</option>
+          <option value="backup">Secondary Host (Demo Fixture - Offline)</option>
         </select>
         <span id="conn-status" class="pill pill-warn">Unpaired</span>
       </div>
     </header>
 
     <div id="offline-banner" class="banner hidden" role="status">
-      Disconnected — Drafts saved locally (<span id="draft-count">0</span> pending)
+      <span id="banner-label">Disconnected</span> — Drafts saved locally (<span id="draft-count">0</span> pending)
     </div>
 
     <main id="main-view" class="main-content">

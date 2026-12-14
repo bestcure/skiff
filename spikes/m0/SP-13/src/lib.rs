@@ -2,11 +2,15 @@ use rusqlite::backup::Backup;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, FILETIME};
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenProcess,
@@ -21,11 +25,24 @@ pub struct RuntimeLockRecord {
     pub boot_epoch: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug)]
+pub struct RuntimeLockGuard {
+    _file: File,
+    pub record: RuntimeLockRecord,
+}
+
+#[derive(Debug)]
 pub enum LockAcquireOutcome {
-    AcquiredNew,
-    RecoveredStale(String),
-    ActiveConflict(RuntimeLockRecord),
+    AcquiredNew(RuntimeLockGuard),
+    RecoveredStale(String, RuntimeLockGuard),
+    ActiveConflict(Option<RuntimeLockRecord>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcessCheck {
+    Dead,
+    Alive(u64),
+    Indeterminate(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,12 +77,18 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(windows)]
-pub fn query_process_create_time_100ns(pid: u32) -> Option<u64> {
+pub fn query_process_state(pid: u32) -> ProcessCheck {
     const STILL_ACTIVE_CODE: u32 = 259;
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
-            return None;
+            let err = GetLastError();
+            if err == ERROR_ACCESS_DENIED {
+                return ProcessCheck::Indeterminate(format!(
+                    "OpenProcess({pid}) failed with ERROR_ACCESS_DENIED; failing closed"
+                ));
+            }
+            return ProcessCheck::Dead;
         }
         let mut exit_code: u32 = 0;
         let ok_exit = GetExitCodeProcess(handle, &mut exit_code);
@@ -75,17 +98,23 @@ pub fn query_process_create_time_100ns(pid: u32) -> Option<u64> {
         let mut u: FILETIME = std::mem::zeroed();
         let ok_times = GetProcessTimes(handle, &mut c, &mut e, &mut k, &mut u);
         CloseHandle(handle);
-        if ok_exit == 0 || exit_code != STILL_ACTIVE_CODE || ok_times == 0 {
-            return None;
+        if ok_exit == 0 || ok_times == 0 {
+            return ProcessCheck::Indeterminate("GetExitCodeProcess/GetProcessTimes failed".into());
         }
-        Some(((c.dwHighDateTime as u64) << 32) | (c.dwLowDateTime as u64))
+        if exit_code != STILL_ACTIVE_CODE {
+            return ProcessCheck::Dead;
+        }
+        ProcessCheck::Alive(((c.dwHighDateTime as u64) << 32) | (c.dwLowDateTime as u64))
     }
 }
 
 #[cfg(windows)]
 pub fn current_process_identity(host_id: &str, boot_epoch: u64) -> RuntimeLockRecord {
     let pid = unsafe { GetCurrentProcessId() };
-    let create_time_100ns = query_process_create_time_100ns(pid).unwrap_or(0);
+    let create_time_100ns = match query_process_state(pid) {
+        ProcessCheck::Alive(t) => t,
+        _ => 0,
+    };
     RuntimeLockRecord {
         pid,
         create_time_100ns,
@@ -94,51 +123,82 @@ pub fn current_process_identity(host_id: &str, boot_epoch: u64) -> RuntimeLockRe
     }
 }
 
+/// Kernel-enforced exclusive lock on Windows using share_mode(0).
+/// Holding the returned RuntimeLockGuard keeps mutual exclusion across concurrent processes.
 pub fn acquire_or_recover_lock(
     lock_path: &Path,
     new_holder: &RuntimeLockRecord,
 ) -> Result<LockAcquireOutcome, String> {
-    if lock_path.exists() {
-        let raw = std::fs::read_to_string(lock_path).map_err(|e| e.to_string())?;
-        let existing: RuntimeLockRecord =
-            serde_json::from_str(&raw).map_err(|e| format!("corrupt lock json: {e}"))?;
-
-        if existing.boot_epoch != new_holder.boot_epoch {
-            // Post-reboot epoch mismatch guarantees previous process cannot belong to live runtime
-            let reason = format!(
-                "boot_epoch changed {} -> {} (zero live process assumed across reboot)",
-                existing.boot_epoch, new_holder.boot_epoch
-            );
-            std::fs::write(lock_path, serde_json::to_string_pretty(new_holder).unwrap())
-                .map_err(|e| e.to_string())?;
-            return Ok(LockAcquireOutcome::RecoveredStale(reason));
-        }
-
-        if let Some(live_create_time) = query_process_create_time_100ns(existing.pid) {
-            if live_create_time == existing.create_time_100ns {
-                return Ok(LockAcquireOutcome::ActiveConflict(existing));
-            }
-            let reason = format!(
-                "PID {} was recycled by unrelated process (expected create_time={}, observed={})",
-                existing.pid, existing.create_time_100ns, live_create_time
-            );
-            std::fs::write(lock_path, serde_json::to_string_pretty(new_holder).unwrap())
-                .map_err(|e| e.to_string())?;
-            return Ok(LockAcquireOutcome::RecoveredStale(reason));
-        }
-
-        let reason = format!("stale holder PID {} exited/killed", existing.pid);
-        std::fs::write(lock_path, serde_json::to_string_pretty(new_holder).unwrap())
-            .map_err(|e| e.to_string())?;
-        return Ok(LockAcquireOutcome::RecoveredStale(reason));
-    }
-
     if let Some(parent) = lock_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(lock_path, serde_json::to_string_pretty(new_holder).unwrap())
+
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(windows)]
+    opts.share_mode(0); // Exclusive kernel ownership; concurrent openers immediately hit sharing violation
+
+    let mut file = match opts.open(lock_path) {
+        Ok(f) => f,
+        Err(e) => {
+            if e.raw_os_error() == Some(32) || e.kind() == std::io::ErrorKind::PermissionDenied {
+                let best_effort = std::fs::read_to_string(lock_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<RuntimeLockRecord>(&s).ok());
+                return Ok(LockAcquireOutcome::ActiveConflict(best_effort));
+            }
+            return Err(format!("open lock failed: {e}"));
+        }
+    };
+
+    let mut prev_raw = String::new();
+    file.read_to_string(&mut prev_raw).map_err(|e| e.to_string())?;
+    let stale_reason = if prev_raw.trim().is_empty() {
+        None
+    } else {
+        let existing: RuntimeLockRecord =
+            serde_json::from_str(&prev_raw).map_err(|e| format!("corrupt lock json: {e}"))?;
+        if existing.boot_epoch != new_holder.boot_epoch {
+            Some(format!(
+                "boot_epoch changed {} -> {} (zero live process assumed across reboot)",
+                existing.boot_epoch, new_holder.boot_epoch
+            ))
+        } else {
+            match query_process_state(existing.pid) {
+                ProcessCheck::Alive(live_create_time) => {
+                    if live_create_time == existing.create_time_100ns {
+                        return Ok(LockAcquireOutcome::ActiveConflict(Some(existing)));
+                    }
+                    Some(format!(
+                        "PID {} was recycled by unrelated process (expected create_time={}, observed={})",
+                        existing.pid, existing.create_time_100ns, live_create_time
+                    ))
+                }
+                ProcessCheck::Indeterminate(msg) => {
+                    return Err(format!("Fail-closed: indeterminate lock holder PID {}: {msg}", existing.pid));
+                }
+                ProcessCheck::Dead => {
+                    Some(format!("stale holder PID {} exited/killed", existing.pid))
+                }
+            }
+        }
+    };
+
+    file.set_len(0).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    file.write_all(serde_json::to_string_pretty(new_holder).unwrap().as_bytes())
         .map_err(|e| e.to_string())?;
-    Ok(LockAcquireOutcome::AcquiredNew)
+    file.flush().map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+
+    let guard = RuntimeLockGuard {
+        _file: file,
+        record: new_holder.clone(),
+    };
+    match stale_reason {
+        Some(r) => Ok(LockAcquireOutcome::RecoveredStale(r, guard)),
+        None => Ok(LockAcquireOutcome::AcquiredNew(guard)),
+    }
 }
 
 pub fn open_wal_db(db_path: &Path) -> Result<Connection, rusqlite::Error> {
@@ -353,13 +413,15 @@ pub fn create_consistent_backup(src_db: &Path, backup_db: &Path) -> Result<Strin
     Ok(sha256_hex(&bytes))
 }
 
+/// Single-read restore: verifies SHA-256 on the exact in-memory buffer BEFORE opening SQLite,
+/// writes ONLY those verified bytes to an exclusive staging file, disables routines, and publishes atomically (CDX-W3-007).
 pub fn restore_from_backup(
     backup_db: &Path,
     expected_sha256: &str,
     target_db: &Path,
 ) -> Result<(), String> {
-    let bytes = std::fs::read(backup_db).map_err(|e| e.to_string())?;
-    let actual = sha256_hex(&bytes);
+    let verified_bytes = std::fs::read(backup_db).map_err(|e| e.to_string())?;
+    let actual = sha256_hex(&verified_bytes);
     if actual != expected_sha256 {
         return Err(format!(
             "Backup integrity mismatch before DB open: expected {}, got {}",
@@ -369,14 +431,35 @@ pub fn restore_from_backup(
     if let Some(parent) = target_db.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::copy(backup_db, target_db).map_err(|e| e.to_string())?;
-    let conn = open_wal_db(target_db).map_err(|e| e.to_string())?;
-    // Restore safety contract: disable scheduled routines until explicit user re-confirmation
-    conn.execute(
-        "UPDATE routines SET enabled = 0, requires_user_confirmation = 1",
-        [],
-    )
-    .map_err(|e| e.to_string())?;
+    let staging = target_db.with_extension("sqlite.staging");
+    let _ = std::fs::remove_file(&staging);
+    {
+        let mut st_opts = OpenOptions::new();
+        st_opts.write(true).create_new(true);
+        #[cfg(windows)]
+        st_opts.share_mode(0);
+        let mut st_file = st_opts.open(&staging).map_err(|e| e.to_string())?;
+        st_file.write_all(&verified_bytes).map_err(|e| e.to_string())?;
+        st_file.sync_all().map_err(|e| e.to_string())?;
+    }
+
+    {
+        let conn = open_wal_db(&staging).map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE routines SET enabled = 0, requires_user_confirmation = 1",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| e.to_string())?;
+    }
+    // Remove leftover staging wal/shm before atomic rename
+    let _ = std::fs::remove_file(staging.with_extension("sqlite.staging-wal"));
+    let _ = std::fs::remove_file(staging.with_extension("sqlite.staging-shm"));
+    if target_db.exists() {
+        std::fs::remove_file(target_db).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&staging, target_db).map_err(|e| e.to_string())?;
     Ok(())
 }
 

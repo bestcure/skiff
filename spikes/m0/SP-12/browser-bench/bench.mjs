@@ -21,7 +21,7 @@ function measureProcessTreeMb(pid) {
   return { process_count: Number(cnt), total_working_set_mb: Number(mb) };
 }
 
-const VIRTUALIZED_HTML = `<!doctype html><html><body style="margin:0;background:#12101a;color:#eee;font-family:sans-serif">
+const VIRTUALIZED_HTML = `<!doctype html><html><body style="margin:0;background:#17171c;color:#eee;font-family:sans-serif">
 <div id="sc" style="height:600px;overflow-y:auto;position:relative;border:1px solid #333">
   <div id="spacer" style="height:400000px;position:relative"></div>
   <div id="win" style="position:absolute;top:0;left:0;right:0"></div>
@@ -40,11 +40,19 @@ function renderSlice() {
 }
 sc.addEventListener('scroll', renderSlice);
 renderSlice();
-window.__appendDelta = (txt) => {
+window.__scrollAndWaitPaint = (top) => new Promise((resolve) => {
+  const t0 = performance.now();
+  sc.scrollTop = top;
+  sc.dispatchEvent(new Event('scroll'));
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - t0)));
+});
+window.__appendDeltaAndWaitPaint = (txt) => new Promise((resolve) => {
+  const t0 = performance.now();
   ITEMS.push({ id: ITEMS.length, role: 'agent', text: txt });
   document.getElementById('spacer').style.height = (ITEMS.length * ROW_H) + 'px';
   renderSlice();
-};
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - t0)));
+});
 window.__mountPreview = () => {
   const slot = document.getElementById('preview-slot');
   slot.innerHTML = '<iframe id="pv" style="width:800px;height:400px" src="/preview.html"></iframe>';
@@ -57,7 +65,7 @@ window.__suspendPreview = () => {
 const PREVIEW_HTML = `<!doctype html><html><body><canvas id="c" width="800" height="400"></canvas><div id="grid"></div><script>
 const g = document.getElementById('grid');
 for (let i = 0; i < 1500; i++) { const d = document.createElement('div'); d.textContent = 'Preview node ' + i; g.appendChild(d); }
-const ctx = document.getElementById('c').getContext('2d'); ctx.fillStyle = '#8f7cff'; ctx.fillRect(0, 0, 800, 400);
+const ctx = document.getElementById('c').getContext('2d'); ctx.fillStyle = '#c5c8ed'; ctx.fillRect(0, 0, 800, 400);
 </script></body></html>`;
 
 const srv = http.createServer((req, res) => {
@@ -110,31 +118,22 @@ try {
   await page.goto(`http://127.0.0.1:${previewPort}/`, { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(400);
 
-  // 1. Lazy preview unloaded (desktop/browser baseline)
   const memIdle = measureProcessTreeMb(pid);
-
-  // 2. 10k virtualized render DOM count & scroll frame latency
   const domCount = await page.locator(".row").count();
-  const scrollTimes = [];
+
+  // Measure actual in-page double-rAF paint completion (independent of CDP wire latency)
+  const scrollPaintTimes = [];
   for (let i = 1; i <= 15; i++) {
-    const t0 = performance.now();
-    await page.evaluate((top) => {
-      const sc = document.getElementById("sc");
-      sc.scrollTop = top;
-      sc.dispatchEvent(new Event("scroll"));
-    }, i * 18_000);
-    scrollTimes.push(performance.now() - t0);
+    const paintMs = await page.evaluate((top) => window.__scrollAndWaitPaint(top), i * 18_000);
+    scrollPaintTimes.push(paintMs);
   }
 
-  // 3. Stream delta update latency
-  const streamTimes = [];
-  for (let i = 0; i < 40; i++) {
-    const t0 = performance.now();
-    await page.evaluate((k) => window.__appendDelta("stream-token-" + k), i);
-    streamTimes.push(performance.now() - t0);
+  const streamPaintTimes = [];
+  for (let i = 0; i < 30; i++) {
+    const paintMs = await page.evaluate((k) => window.__appendDeltaAndWaitPaint("stream-token-" + k), i);
+    streamPaintTimes.push(paintMs);
   }
 
-  // 4. Browser preview active vs suspended
   await page.evaluate(() => window.__mountPreview());
   await page.waitForTimeout(500);
   const memPreviewActive = measureProcessTreeMb(pid);
@@ -145,13 +144,14 @@ try {
 
   console.log(JSON.stringify({
     desktop_browser_process_tree_idle_lazy_preview: memIdle,
-    virtualized_10k_rendered_dom_rows: domCount,
-    virtualized_10k_scroll_latency: stats(scrollTimes),
-    stream_delta_append_latency: stats(streamTimes),
+    virtualized_10k_rendered_dom_rows_capped_window: domCount,
+    virtualized_10k_double_raf_paint_latency: stats(scrollPaintTimes),
+    stream_delta_double_raf_paint_latency: stats(streamPaintTimes),
     preview_pane_active_memory: memPreviewActive,
     preview_pane_suspended_memory: memPreviewSuspended,
     delta_preview_active_minus_idle_mb: round3(memPreviewActive.total_working_set_mb - memIdle.total_working_set_mb),
     delta_suspended_minus_active_mb: round3(memPreviewSuspended.total_working_set_mb - memPreviewActive.total_working_set_mb),
+    measurement_note: "Working set across process tree overlaps shared pages; double-rAF includes 2 display vsync ticks (~16-33ms on 60Hz compositor)",
   }, null, 2));
 } finally {
   try { await browser.close(); } catch {}

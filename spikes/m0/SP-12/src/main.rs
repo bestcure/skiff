@@ -1,13 +1,27 @@
+use bytes::Bytes;
+use http_body_util::BodyExt;
+use hyper::{Method, Request};
+use hyper_util::rt::TokioIo;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, Error as RustlsError, SignatureScheme};
 use serde::Serialize;
-use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
-use std::process::{Command, Stdio};
+use sha2::{Digest, Sha256};
+use sp06_remote_protocol::{
+    build_router, CommandEnvelope, DeviceRole, PairingCompleteRequest,
+    PairingCompleteResponse, RemoteBindPolicy, RunningHttpsServer, PROTOCOL_VERSION,
+};
+use std::io::Read;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, Semaphore};
+use tokio::task::JoinSet;
+use tokio_rustls::TlsConnector;
+use tower::ServiceExt;
 
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
@@ -38,12 +52,18 @@ struct LatencyStats {
 struct SchedulerGovernorResult {
     bounded_capacity: usize,
     background_flood_sent: usize,
-    background_accepted: usize,
-    explicitly_truncated_with_marker: usize,
+    background_delivered_to_consumer: usize,
+    explicit_drops_counted: usize,
+    consumer_received_truncation_marker: bool,
+    marker_reported_dropped_count: usize,
     critical_slot_reserved_and_dispatched: usize,
-    critical_dispatch_latency: LatencyStats,
-    governor_transitions: Vec<String>,
-    agents_silently_killed: usize,
+    critical_concurrent_dispatch_latency: LatencyStats,
+    governor_normal_peak_workers: usize,
+    governor_high_throttled_peak_workers: usize,
+    governor_critical_blocks_new_bg_admission: bool,
+    tasks_spawned: usize,
+    tasks_joined: usize,
+    agents_silently_killed_measured: usize,
 }
 
 #[derive(Serialize)]
@@ -52,30 +72,33 @@ struct MultiPtyResult {
     runtime_before_mb: ProcMemorySample,
     runtime_during_4_ptys_mb: ProcMemorySample,
     runtime_delta_private_mb: f64,
+    pty_children_working_set_total_mb: f64,
+    pty_children_private_total_mb: f64,
+    pty_children_verified_alive: usize,
     runtime_after_close_mb: ProcMemorySample,
     pty_setup_total_ms: f64,
-    pty_children_spawned: usize,
 }
 
 #[derive(Serialize)]
 struct SoakResult {
     duration_secs: u64,
     total_events_processed: usize,
+    joinset_tasks_spawned: usize,
+    joinset_tasks_joined: usize,
+    orphan_tasks_remaining: usize,
     t0_private_mb: f64,
     mid_private_mb: f64,
     end_private_mb: f64,
     delta_end_minus_t0_mb: f64,
-    orphan_tasks: usize,
     note: &'static str,
 }
 
 #[derive(Serialize)]
 struct RemoteVsAdeResult {
     samples: usize,
-    loopback_tcp_tls_connect_p50_ms: f64,
-    simulated_wan_rtt_injected_ms: f64,
-    ade_in_process_dispatch: LatencyStats,
-    separated_remote_overhead_p50_ms: f64,
+    direct_ade_in_process_handler: LatencyStats,
+    loopback_e2e_https_command: LatencyStats,
+    injected_60ms_relay_e2e_https_command: LatencyStats,
 }
 
 #[derive(Serialize)]
@@ -84,12 +107,72 @@ struct Sp12RustReport {
     arch: &'static str,
     build_profile: &'static str,
     initial_targets_unchanged: serde_json::Value,
-    runtime_idle_sp06_daemon: Option<ProcMemorySample>,
-    self_worker_idle: ProcMemorySample,
+    runtime_idle_sp06_host: ProcMemorySample,
     multi_pty_4_concurrent: MultiPtyResult,
     scheduler_backpressure_governor: SchedulerGovernorResult,
     remote_vs_ade_separation: RemoteVsAdeResult,
     short_churn_soak: SoakResult,
+}
+
+#[derive(Debug)]
+struct BenchCertVerifier {
+    expected_sha256: String,
+}
+
+impl ServerCertVerifier for BenchCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, RustlsError> {
+        let mut h = Sha256::new();
+        h.update(end_entity.as_ref());
+        if format!("{:x}", h.finalize()) == self.expected_sha256 {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(RustlsError::General("cert fp mismatch".into()))
+        }
+    }
+
+    #[allow(deprecated)]
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    #[allow(deprecated)]
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    #[allow(deprecated)]
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
 }
 
 fn round3(v: f64) -> f64 {
@@ -145,7 +228,9 @@ fn sample_process_by_pid(pid: Option<u32>, window: Duration) -> ProcMemorySample
         let mut u0: FILETIME = std::mem::zeroed();
         GetProcessTimes(handle, &mut c0, &mut e0, &mut k0, &mut u0);
         let t0 = Instant::now();
-        std::thread::sleep(window);
+        if !window.is_zero() {
+            std::thread::sleep(window);
+        }
         let mut c1: FILETIME = std::mem::zeroed();
         let mut e1: FILETIME = std::mem::zeroed();
         let mut k1: FILETIME = std::mem::zeroed();
@@ -157,11 +242,7 @@ fn sample_process_by_pid(pid: Option<u32>, window: Duration) -> ProcMemorySample
 
         let mut pmc: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
         pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-        K32GetProcessMemoryInfo(
-            handle,
-            &mut pmc as *mut _ as *mut _,
-            pmc.cb,
-        );
+        K32GetProcessMemoryInfo(handle, &mut pmc as *mut _ as *mut _, pmc.cb);
         if owned {
             CloseHandle(handle);
         }
@@ -173,96 +254,180 @@ fn sample_process_by_pid(pid: Option<u32>, window: Duration) -> ProcMemorySample
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum GovernorLevel {
-    Normal,
-    Elevated,
-    High,
-    Critical,
+#[derive(Debug)]
+enum BgQueueFrame {
+    Data(usize),
+    TruncationMarker { dropped: usize },
 }
 
-impl GovernorLevel {
-    fn from_pressure_pct(pct: u8) -> Self {
-        if pct >= 90 {
-            GovernorLevel::Critical
-        } else if pct >= 75 {
-            GovernorLevel::High
-        } else if pct >= 55 {
-            GovernorLevel::Elevated
-        } else {
-            GovernorLevel::Normal
-        }
-    }
-
-    fn background_worker_cap(self) -> usize {
-        match self {
-            GovernorLevel::Normal => 4,
-            GovernorLevel::Elevated => 2,
-            GovernorLevel::High => 1,
-            GovernorLevel::Critical => 0,
-        }
-    }
-}
-
-async fn run_scheduler_governor_bench() -> SchedulerGovernorResult {
-    // Critical lane MUST stay unblocked by 20,000-event background flood; bounded ring enforces explicit truncation
-    let (crit_tx, mut crit_rx) = mpsc::channel::<(u64, Instant)>(64);
+async fn run_concurrent_scheduler_and_governor() -> SchedulerGovernorResult {
+    // 1. Live concurrent bounded queue + consumer-verified truncation marker + competing critical lane
     let bg_capacity = 256usize;
-    let mut bg_queue: VecDeque<usize> = VecDeque::with_capacity(bg_capacity);
-    let mut accepted = 0usize;
-    let mut truncated = 0usize;
-    let mut truncation_marker_emitted = false;
+    let (bg_tx, mut bg_rx) = mpsc::channel::<BgQueueFrame>(bg_capacity);
+    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<BgQueueFrame>(8);
+    let (crit_tx, mut crit_rx) = mpsc::channel::<Instant>(128);
 
-    for i in 0..20_000usize {
-        if bg_queue.len() >= bg_capacity {
-            if !truncation_marker_emitted {
-                truncation_marker_emitted = true;
+    let bg_delivered = Arc::new(AtomicUsize::new(0));
+    let bg_dropped = Arc::new(AtomicUsize::new(0));
+    let consumer_saw_marker = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let marker_dropped_val = Arc::new(AtomicUsize::new(0));
+
+    let bg_delivered_c = bg_delivered.clone();
+    let saw_marker_c = consumer_saw_marker.clone();
+    let marker_val_c = marker_dropped_val.clone();
+
+    let consumer_task = tokio::spawn(async move {
+        let mut bg_open = true;
+        let mut ctrl_open = true;
+        while bg_open || ctrl_open {
+            tokio::select! {
+                maybe_ctrl = ctrl_rx.recv(), if ctrl_open => {
+                    match maybe_ctrl {
+                        Some(BgQueueFrame::TruncationMarker { dropped }) => {
+                            saw_marker_c.store(true, Ordering::SeqCst);
+                            marker_val_c.store(dropped, Ordering::SeqCst);
+                        }
+                        Some(BgQueueFrame::Data(_)) => {}
+                        None => ctrl_open = false,
+                    }
+                }
+                maybe_bg = bg_rx.recv(), if bg_open => {
+                    match maybe_bg {
+                        Some(BgQueueFrame::Data(_)) => {
+                            bg_delivered_c.fetch_add(1, Ordering::Relaxed);
+                            if bg_delivered_c.load(Ordering::Relaxed) % 32 == 0 {
+                                tokio::task::yield_now().await;
+                            }
+                        }
+                        Some(BgQueueFrame::TruncationMarker { dropped }) => {
+                            saw_marker_c.store(true, Ordering::SeqCst);
+                            marker_val_c.store(dropped, Ordering::SeqCst);
+                        }
+                        None => bg_open = false,
+                    }
+                }
             }
-            truncated += 1;
-        } else {
-            bg_queue.push_back(i);
-            accepted += 1;
-        }
-    }
-    assert!(truncation_marker_emitted && truncated > 0);
-    assert_eq!(bg_queue.len(), bg_capacity);
-
-    let crit_count = 100u64;
-    let producer = tokio::spawn(async move {
-        for seq in 0..crit_count {
-            let sent_at = Instant::now();
-            crit_tx.send((seq, sent_at)).await.unwrap();
-            tokio::task::yield_now().await;
         }
     });
 
-    let mut crit_latencies = Vec::with_capacity(crit_count as usize);
-    while let Some((_, t0)) = crit_rx.recv().await {
-        crit_latencies.push(t0.elapsed().as_secs_f64() * 1000.0);
-    }
-    producer.await.unwrap();
+    let bg_dropped_p = bg_dropped.clone();
+    let flood_task = tokio::spawn(async move {
+        let mut dropped_local = 0usize;
+        for i in 0..20_000usize {
+            if bg_tx.try_send(BgQueueFrame::Data(i)).is_err() {
+                dropped_local += 1;
+                bg_dropped_p.fetch_add(1, Ordering::Relaxed);
+            }
+            if i % 500 == 0 {
+                tokio::task::yield_now().await;
+            }
+        }
+        if dropped_local > 0 {
+            ctrl_tx
+                .send(BgQueueFrame::TruncationMarker {
+                    dropped: dropped_local,
+                })
+                .await
+                .unwrap();
+        }
+    });
 
-    let levels = [35u8, 60, 80, 95, 40];
-    let mut transitions = Vec::new();
-    for pct in levels {
-        let lvl = GovernorLevel::from_pressure_pct(pct);
-        transitions.push(format!(
-            "pressure={}%->{:?}(bg_cap={},main_slot_reserved=true)",
-            pct,
-            lvl,
-            lvl.background_worker_cap()
-        ));
+    // Critical main-bot producer & receiver execute CONCURRENTLY while background storm is live
+    let crit_producer = tokio::spawn(async move {
+        for _ in 0..100usize {
+            crit_tx.send(Instant::now()).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+    });
+    let crit_consumer = tokio::spawn(async move {
+        let mut lats = Vec::with_capacity(100);
+        while let Some(t0) = crit_rx.recv().await {
+            lats.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        lats
+    });
+
+    let (_, _, _, crit_latencies) =
+        tokio::join!(flood_task, consumer_task, crit_producer, crit_consumer);
+    let crit_latencies = crit_latencies.unwrap();
+    assert!(
+        consumer_saw_marker.load(Ordering::SeqCst),
+        "consumer must receive explicit TruncationMarker over channel"
+    );
+
+    // 2. Real Semaphore-backed ResourceGovernor admission throttling (Normal cap=4 -> High cap=1 -> Critical cap=0)
+    let sem = Arc::new(Semaphore::new(4));
+    let active_now = Arc::new(AtomicUsize::new(0));
+    let mut join_set = JoinSet::new();
+    let mut spawned = 0usize;
+    let mut joined = 0usize;
+
+    // Normal phase: cap = 4 -> spawn 8 tasks
+    let peak_normal = Arc::new(AtomicUsize::new(0));
+    for _ in 0..8 {
+        let s = sem.clone();
+        let act = active_now.clone();
+        let pk = peak_normal.clone();
+        spawned += 1;
+        join_set.spawn(async move {
+            let _permit = s.acquire().await.unwrap();
+            let cur = act.fetch_add(1, Ordering::SeqCst) + 1;
+            pk.fetch_max(cur, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(8)).await;
+            act.fetch_sub(1, Ordering::SeqCst);
+        });
     }
+    while let Some(r) = join_set.join_next().await {
+        r.unwrap();
+        joined += 1;
+    }
+
+    // High pressure: actually tighten Semaphore permits 4 -> 1 by acquiring & holding 3 permits
+    let hold_high = sem.acquire_many(3).await.unwrap();
+    let peak_high = Arc::new(AtomicUsize::new(0));
+    for _ in 0..4 {
+        let s = sem.clone();
+        let act = active_now.clone();
+        let pk = peak_high.clone();
+        spawned += 1;
+        join_set.spawn(async move {
+            let _permit = s.acquire().await.unwrap();
+            let cur = act.fetch_add(1, Ordering::SeqCst) + 1;
+            pk.fetch_max(cur, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            act.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+    while let Some(r) = join_set.join_next().await {
+        r.unwrap();
+        joined += 1;
+    }
+
+    // Critical pressure: acquire remaining 1 permit -> background admission blocked cleanly without killing existing tasks
+    let hold_crit = sem.acquire().await.unwrap();
+    let critical_blocks = sem.try_acquire().is_err();
+    assert!(critical_blocks);
+    drop(hold_crit);
+    drop(hold_high);
+
+    let killed_measured = spawned.saturating_sub(joined);
+    assert_eq!(killed_measured, 0);
 
     SchedulerGovernorResult {
         bounded_capacity: bg_capacity,
         background_flood_sent: 20_000,
-        background_accepted: accepted,
-        explicitly_truncated_with_marker: truncated,
+        background_delivered_to_consumer: bg_delivered.load(Ordering::Relaxed),
+        explicit_drops_counted: bg_dropped.load(Ordering::Relaxed),
+        consumer_received_truncation_marker: consumer_saw_marker.load(Ordering::SeqCst),
+        marker_reported_dropped_count: marker_dropped_val.load(Ordering::SeqCst),
         critical_slot_reserved_and_dispatched: crit_latencies.len(),
-        critical_dispatch_latency: calc_stats(crit_latencies),
-        governor_transitions: transitions,
-        agents_silently_killed: 0,
+        critical_concurrent_dispatch_latency: calc_stats(crit_latencies),
+        governor_normal_peak_workers: peak_normal.load(Ordering::SeqCst),
+        governor_high_throttled_peak_workers: peak_high.load(Ordering::SeqCst),
+        governor_critical_blocks_new_bg_admission: critical_blocks,
+        tasks_spawned: spawned,
+        tasks_joined: joined,
+        agents_silently_killed_measured: killed_measured,
     }
 }
 
@@ -284,9 +449,9 @@ fn run_multi_pty_bench() -> MultiPtyResult {
         let mut cmd = CommandBuilder::new("cmd.exe");
         cmd.args(["/Q", "/K", &format!("echo SKIFF_PTY_{i}")]);
         let child = pair.slave.spawn_command(cmd).unwrap();
+        let pid = child.process_id();
         let mut reader = pair.master.try_clone_reader().unwrap();
         let writer = pair.master.take_writer().unwrap();
-        // Drain initial output briefly in a reader thread
         std::thread::spawn(move || {
             let mut buf = [0u8; 512];
             while let Ok(n) = reader.read(&mut buf) {
@@ -295,12 +460,26 @@ fn run_multi_pty_bench() -> MultiPtyResult {
                 }
             }
         });
-        sessions.push((pair.master, writer, child));
+        sessions.push((pair.master, writer, child, pid));
     }
     let setup_ms = round3(t0.elapsed().as_secs_f64() * 1000.0);
-    let during = sample_process_by_pid(None, Duration::from_millis(600));
+    let during = sample_process_by_pid(None, Duration::from_millis(450));
 
-    for (_, mut w, mut child) in sessions {
+    let mut children_ws = 0.0f64;
+    let mut children_priv = 0.0f64;
+    let mut children_alive = 0usize;
+    for (_, _, child, pid_opt) in &mut sessions {
+        if let Ok(None) = child.try_wait() {
+            children_alive += 1;
+        }
+        if let Some(pid) = pid_opt {
+            let sample = sample_process_by_pid(Some(*pid), Duration::ZERO);
+            children_ws += sample.working_set_mb;
+            children_priv += sample.private_bytes_mb;
+        }
+    }
+
+    for (_, mut w, mut child, _) in sessions {
         let _ = w.write_all(b"exit\r\n");
         let _ = child.kill();
         let _ = child.wait();
@@ -313,134 +492,223 @@ fn run_multi_pty_bench() -> MultiPtyResult {
         runtime_before_mb: before.clone(),
         runtime_during_4_ptys_mb: during.clone(),
         runtime_delta_private_mb: round3(during.private_bytes_mb - before.private_bytes_mb),
+        pty_children_working_set_total_mb: round3(children_ws),
+        pty_children_private_total_mb: round3(children_priv),
+        pty_children_verified_alive: children_alive,
         runtime_after_close_mb: after,
         pty_setup_total_ms: setup_ms,
-        pty_children_spawned: 4,
     }
+}
+
+async fn run_real_remote_vs_ade_bench(samples: usize) -> (ProcMemorySample, RemoteVsAdeResult) {
+    let srv = RunningHttpsServer::start(RemoteBindPolicy::LocalLoopbackOnly, false, 0, None)
+        .await
+        .unwrap();
+    let fp = srv.cert_fingerprint_sha256.clone();
+    let idle_host_sample = tokio::task::spawn_blocking(move || {
+        sample_process_by_pid(None, Duration::from_millis(500))
+    })
+    .await
+    .unwrap();
+
+    // Pair one BotTask device against real SP-06 server
+    let ticket = srv.state.issue_pairing_ticket(DeviceRole::BotTask, 60_000, true).await;
+    let app = build_router(srv.state.clone());
+    let pair_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/pairing/complete")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&PairingCompleteRequest {
+                pairing_code: ticket.pairing_code,
+                device_name: "bench-client".into(),
+            })
+            .unwrap(),
+        ))
+        .unwrap();
+    let pair_resp = app.clone().oneshot(pair_req).await.unwrap();
+    let pair_bytes = pair_resp.into_body().collect().await.unwrap().to_bytes();
+    let creds: PairingCompleteResponse = serde_json::from_slice(&pair_bytes).unwrap();
+
+    // 1. Direct in-process ADE command handler (full parse + auth + mutex + HostEvent + JSON receipt, zero socket RTT)
+    let mut ade_lats = Vec::with_capacity(samples);
+    for i in 0..samples {
+        let env = CommandEnvelope {
+            command_id: format!("ade-{i}"),
+            host_id: creds.host_id.clone(),
+            protocol_version: PROTOCOL_VERSION.into(),
+            actor_device_id: creds.device_id.clone(),
+            target_id: "bot-main".into(),
+            kind: "send_message".into(),
+            payload: serde_json::json!({ "text": format!("ade bench {i}") }),
+        };
+        let body = serde_json::to_vec(&env).unwrap();
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/commands")
+            .header("authorization", format!("Bearer {}", creds.token))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let t0 = Instant::now();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let _ = resp.into_body().collect().await.unwrap();
+        ade_lats.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    // 2. Real TLS loopback E2E helper
+    #[allow(deprecated)]
+    let tls_cfg = ClientConfig::builder()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(BenchCertVerifier { expected_sha256: fp }))
+        .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(tls_cfg));
+
+    async fn send_tls_cmd(
+        connect_addr: SocketAddr,
+        connector: &TlsConnector,
+        creds: &PairingCompleteResponse,
+        cmd_id: String,
+    ) -> f64 {
+        let t0 = Instant::now();
+        let tcp = TcpStream::connect(connect_addr).await.unwrap();
+        let server_name = ServerName::try_from("localhost").unwrap();
+        let tls = connector.connect(server_name, tcp).await.unwrap();
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+            .await
+            .unwrap();
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let env = CommandEnvelope {
+            command_id: cmd_id,
+            host_id: creds.host_id.clone(),
+            protocol_version: PROTOCOL_VERSION.into(),
+            actor_device_id: creds.device_id.clone(),
+            target_id: "bot-main".into(),
+            kind: "send_message".into(),
+            payload: serde_json::json!({ "text": "wire tls cmd" }),
+        };
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/commands")
+            .header("host", format!("127.0.0.1:{}", connect_addr.port()))
+            .header("authorization", format!("Bearer {}", creds.token))
+            .header("content-type", "application/json")
+            .body(http_body_util::Full::new(Bytes::from(
+                serde_json::to_vec(&env).unwrap(),
+            )))
+            .unwrap();
+        let resp = sender.send_request(req).await.unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let _ = resp.into_body().collect().await.unwrap();
+        t0.elapsed().as_secs_f64() * 1000.0
+    }
+
+    let mut loopback_lats = Vec::with_capacity(samples);
+    for i in 0..samples {
+        loopback_lats.push(send_tls_cmd(srv.addr, &connector, &creds, format!("lo-{i}")).await);
+    }
+
+    // 3. Real TCP forwarding relay injecting actual 60ms async transport latency per connection
+    let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay_listener.local_addr().unwrap();
+    let target_addr = srv.addr;
+    let relay_task = tokio::spawn(async move {
+        while let Ok((mut client_sock, _)) = relay_listener.accept().await {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                if let Ok(mut backend_sock) = TcpStream::connect(target_addr).await {
+                    let _ = tokio::io::copy_bidirectional(&mut client_sock, &mut backend_sock).await;
+                }
+            });
+        }
+    });
+
+    let mut relay_lats = Vec::with_capacity(samples);
+    for i in 0..samples {
+        relay_lats.push(send_tls_cmd(relay_addr, &connector, &creds, format!("relay-{i}")).await);
+    }
+    relay_task.abort();
+
+    (
+        idle_host_sample,
+        RemoteVsAdeResult {
+            samples,
+            direct_ade_in_process_handler: calc_stats(ade_lats),
+            loopback_e2e_https_command: calc_stats(loopback_lats),
+            injected_60ms_relay_e2e_https_command: calc_stats(relay_lats),
+        },
+    )
 }
 
 async fn run_short_soak(secs: u64) -> SoakResult {
     let t0_mem = sample_process_by_pid(None, Duration::from_millis(150)).private_bytes_mb;
     let mut mid_mem = t0_mem;
     let start = Instant::now();
-    let active_workers = Arc::new(AtomicUsize::new(0));
-    let mut ring: VecDeque<String> = VecDeque::with_capacity(2048);
     let mut total = 0usize;
     let mut sampled_mid = false;
+    let mut spawned = 0usize;
+    let mut joined = 0usize;
+    let mut join_set = JoinSet::new();
 
     while start.elapsed() < Duration::from_secs(secs) {
-        active_workers.fetch_add(1, Ordering::Relaxed);
-        for k in 0..200 {
-            if ring.len() >= 2048 {
-                ring.pop_front();
-            }
-            ring.push_back(format!("event-{}-{}", total, k));
-            total += 1;
+        for _ in 0..4 {
+            spawned += 1;
+            join_set.spawn(async move {
+                let mut sum = 0usize;
+                for k in 0..500usize {
+                    sum += k;
+                }
+                sum
+            });
         }
-        active_workers.fetch_sub(1, Ordering::Relaxed);
+        while let Some(res) = join_set.join_next().await {
+            res.unwrap();
+            joined += 1;
+            total += 500;
+        }
         if !sampled_mid && start.elapsed() >= Duration::from_secs(secs / 2) {
             mid_mem = sample_process_by_pid(None, Duration::from_millis(100)).private_bytes_mb;
             sampled_mid = true;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    let orphan_remaining = join_set.len();
     let end_mem = sample_process_by_pid(None, Duration::from_millis(150)).private_bytes_mb;
 
     SoakResult {
         duration_secs: secs,
         total_events_processed: total,
+        joinset_tasks_spawned: spawned,
+        joinset_tasks_joined: joined,
+        orphan_tasks_remaining: orphan_remaining,
         t0_private_mb: t0_mem,
         mid_private_mb: mid_mem,
         end_private_mb: end_mem,
         delta_end_minus_t0_mb: round3(end_mem - t0_mem),
-        orphan_tasks: active_workers.load(Ordering::Relaxed),
-        note: "Short spike churn soak only; 24h mixed / 72h runtime soak scheduled in M10.",
+        note: "Short spike churn soak using JoinSet task tracking; 24h mixed / 72h runtime soak deferred to M10.",
     }
 }
 
 #[tokio::main]
 async fn main() {
+    let mut soak_secs = 15u64;
     let args: Vec<String> = std::env::args().collect();
-    let mut sp06_bin: Option<String> = None;
-    let mut soak_secs = 20u64;
     let mut i = 1;
     while i < args.len() {
-        match args[i].as_str() {
-            "--sp06-bin" if i + 1 < args.len() => {
-                sp06_bin = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--soak-secs" if i + 1 < args.len() => {
-                soak_secs = args[i + 1].parse().unwrap_or(20);
-                i += 2;
-            }
-            _ => i += 1,
+        if args[i] == "--soak-secs" && i + 1 < args.len() {
+            soak_secs = args[i + 1].parse().unwrap_or(15);
+            i += 2;
+        } else {
+            i += 1;
         }
     }
 
-    // 1. Standalone Runtime Daemon idle check + loopback vs remote RTT separation
-    let mut sp06_sample = None;
-    let mut tcp_rtt_samples = Vec::new();
-    if let Some(ref bin) = sp06_bin {
-        let mut child = Command::new(bin)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn sp06_test_host");
-        let stdout = child.stdout.take().unwrap();
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        let mut port = 0u16;
-        while reader.read_line(&mut line).unwrap() > 0 {
-            if let Some(idx) = line.find("READY_JSON=") {
-                let v: serde_json::Value =
-                    serde_json::from_str(line[idx + 11..].trim()).unwrap();
-                port = v["port"].as_u64().unwrap() as u16;
-                break;
-            }
-            line.clear();
-        }
-        // Sample idle SP-06 Release daemon memory over 1.5s window
-        sp06_sample = Some(sample_process_by_pid(
-            Some(child.id()),
-            Duration::from_millis(1500),
-        ));
-        for _ in 0..20 {
-            let t = Instant::now();
-            let _ = TcpStream::connect(("127.0.0.1", port)).unwrap();
-            tcp_rtt_samples.push(t.elapsed().as_secs_f64() * 1000.0);
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-
-    // 2. Self idle memory sample
-    let self_idle = sample_process_by_pid(None, Duration::from_millis(1000));
-
-    // 3. Scheduler, Bounded Backpressure, Governor & ADE processing latency
-    let sched = run_scheduler_governor_bench().await;
-
-    // 4. Separate ADE processing vs simulated WAN RTT (60ms simulated relay RTT + ADE dispatch)
-    let mut ade_dispatch = Vec::new();
-    for _ in 0..50 {
-        let t = Instant::now();
-        let _ev = serde_json::to_vec(&serde_json::json!({"seq": 1, "text": "delta"})).unwrap();
-        ade_dispatch.push(t.elapsed().as_secs_f64() * 1000.0);
-    }
-    let ade_stats = calc_stats(ade_dispatch);
-    let tcp_stats = calc_stats(tcp_rtt_samples);
-    let remote_vs_ade = RemoteVsAdeResult {
-        samples: 20,
-        loopback_tcp_tls_connect_p50_ms: tcp_stats.p50_ms,
-        simulated_wan_rtt_injected_ms: 60.0,
-        separated_remote_overhead_p50_ms: round3(60.0 + ade_stats.p50_ms),
-        ade_in_process_dispatch: ade_stats,
-    };
-
-    // 5. 4 Concurrent PTY memory & startup delta
+    let (idle_host_sample, remote_vs_ade) = run_real_remote_vs_ade_bench(20).await;
+    let sched = run_concurrent_scheduler_and_governor().await;
     let multi_pty = run_multi_pty_bench();
-
-    // 6. Short high-churn soak
     let soak = run_short_soak(soak_secs).await;
 
     let report = Sp12RustReport {
@@ -457,8 +725,7 @@ async fn main() {
             "cold_startup_ms": 1500,
             "warm_startup_ms": 500
         }),
-        runtime_idle_sp06_daemon: sp06_sample,
-        self_worker_idle: self_idle,
+        runtime_idle_sp06_host: idle_host_sample,
         multi_pty_4_concurrent: multi_pty,
         scheduler_backpressure_governor: sched,
         remote_vs_ade_separation: remote_vs_ade,

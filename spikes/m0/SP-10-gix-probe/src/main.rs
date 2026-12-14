@@ -2,11 +2,13 @@ use gix::bstr::ByteSlice;
 use gix::progress::Discard;
 use gix::revision::walk::Sorting;
 use gix::traverse::commit::simple::CommitTimeOrder;
+use gix::worktree::{add::Head as WtHead, remove::Force as WtForce};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 #[derive(Serialize)]
@@ -45,7 +47,8 @@ struct WorkspaceStatusBench {
 
 #[derive(Serialize)]
 struct Linear100kBench {
-    first_500_parity_exact_order: bool,
+    first_500_parity_exact_order_no_cg: bool,
+    first_500_parity_exact_order_with_cg: bool,
     full_count: usize,
     gix_first_500_no_cg: TimingStats,
     git_cli_first_500_no_cg: TimingStats,
@@ -80,7 +83,11 @@ struct KoreanPathResult {
 struct WorktreeProbeResult {
     gix_listed_linked_worktrees: usize,
     gix_listed_including_main: usize,
-    gix_has_create_remove_worktree_api: bool,
+    gix_has_add_remove_worktree_api: bool,
+    gix_has_prune_move_repair_api: bool,
+    gix_worktree_add_ok: bool,
+    gix_worktree_dirty_remove_rejected: bool,
+    gix_worktree_clean_remove_ok: bool,
     git_cli_worktree_add_ok: bool,
     git_cli_dirty_remove_rejected: bool,
     git_cli_clean_remove_ok: bool,
@@ -366,7 +373,13 @@ fn main() {
                 .unwrap()
                 .into_iter(Vec::<gix::bstr::BString>::new())
                 .unwrap();
-            if iter.into_iter().next().is_some() {
+            let mut changed = false;
+            for item in iter {
+                item.expect("gix status item error");
+                changed = true;
+                break;
+            }
+            if changed {
                 dirty += 1;
             }
         }
@@ -397,7 +410,8 @@ fn main() {
         let r = gix::open(&repo100k).unwrap();
         gix_revwalk_oids(&r, Sorting::DateOrder, Some(500))
     };
-    let linear_500_parity = cli_500_lin == gix_500_lin;
+    let linear_500_parity_nocg = cli_500_lin == gix_500_lin;
+    assert!(linear_500_parity_nocg, "100k no-cg first 500 OID order mismatch");
 
     let gix_500_nocg = measure(6, |_| {
         let r = gix::open(&repo100k).unwrap();
@@ -421,6 +435,14 @@ fn main() {
     let t_cg = Instant::now();
     run_git(&repo100k, &["commit-graph", "write", "--reachable"]);
     let commit_graph_write_ms = round3(t_cg.elapsed().as_secs_f64() * 1000.0);
+
+    let cli_500_lin_cg = cli_revlist_oids(&repo100k, &["rev-list", "--date-order", "-n", "500", "HEAD"]);
+    let gix_500_lin_cg = {
+        let r = gix::open(&repo100k).unwrap();
+        gix_revwalk_oids(&r, Sorting::DateOrder, Some(500))
+    };
+    let linear_500_parity_cg = cli_500_lin_cg == gix_500_lin_cg;
+    assert!(linear_500_parity_cg, "100k with-cg first 500 OID order mismatch");
 
     let gix_500_cg = measure(6, |_| {
         let r = gix::open(&repo100k).unwrap();
@@ -460,6 +482,8 @@ fn main() {
     let skewed_date_set_eq = cli_skewed_set == gix_date_set;
     let skewed_topo_exact = cli_skewed_500 == gix_skewed_topo;
     let skewed_time_exact = cli_skewed_500 == gix_skewed_time;
+    assert!(skewed_date_exact && skewed_date_set_eq, "gix Sorting::DateOrder must match git --date-order");
+    assert!(!skewed_topo_exact && !skewed_time_exact, "expected TopoOrder and ByCommitTime to diverge from --date-order");
 
     let gix_skewed_stats = measure(6, |_| {
         let r = gix::open(&skewed_dir).unwrap();
@@ -496,7 +520,7 @@ fn main() {
         .into_iter(Vec::<gix::bstr::BString>::new())
         .unwrap()
     {
-        if let Ok(gix::status::Item::IndexWorktree(iw)) = item {
+        if let gix::status::Item::IndexWorktree(iw) = item.expect("korean status item error") {
             let p = iw.rela_path().to_str_lossy().into_owned();
             gix_detected_paths.push(p);
         }
@@ -567,6 +591,26 @@ fn main() {
         .output()
         .unwrap();
     let git_cli_clean_remove_ok = clean_rm.status.success();
+    assert!(git_cli_worktree_add_ok && git_cli_dirty_remove_rejected && git_cli_clean_remove_ok);
+
+    // 5b. Probe gix 0.91.0 native add_worktree & remove_worktree(Force::Never)
+    run_git(&wt_main, &["branch", "feat-gix"]);
+    let wt_gix = base_tmp.join("wt-gix");
+    let br_ref: gix::refs::FullName = "refs/heads/feat-gix".try_into().unwrap();
+    let cancel = AtomicBool::new(false);
+    let gix_wt_add_res = gix_wt_repo.add_worktree(&wt_gix, WtHead::Attached(br_ref), Discard, &cancel);
+    let gix_worktree_add_ok = gix_wt_add_res.is_ok() && wt_gix.join("base.txt").exists();
+    assert!(gix_worktree_add_ok, "gix add_worktree failed");
+
+    std::fs::write(wt_gix.join("dirty.txt"), "uncommitted\n").unwrap();
+    let gix_dirty_res = gix_wt_repo.remove_worktree(&wt_gix, WtForce::Never, Discard);
+    let gix_worktree_dirty_remove_rejected = gix_dirty_res.is_err();
+    assert!(gix_worktree_dirty_remove_rejected, "gix remove_worktree(Force::Never) must reject dirty worktree");
+
+    std::fs::remove_file(wt_gix.join("dirty.txt")).unwrap();
+    let gix_clean_res = gix_wt_repo.remove_worktree(&wt_gix, WtForce::Never, Discard);
+    let gix_worktree_clean_remove_ok = gix_clean_res.is_ok();
+    assert!(gix_worktree_clean_remove_ok, "gix clean remove_worktree failed");
 
     let report = GixComparisonReport {
         os: std::env::consts::OS,
@@ -584,7 +628,8 @@ fn main() {
             git_cli: cli_ws_stats,
         },
         linear_100k_history: Linear100kBench {
-            first_500_parity_exact_order: linear_500_parity,
+            first_500_parity_exact_order_no_cg: linear_500_parity_nocg,
+            first_500_parity_exact_order_with_cg: linear_500_parity_cg,
             full_count: 100_000,
             gix_first_500_no_cg: gix_500_nocg,
             git_cli_first_500_no_cg: cli_500_nocg,
@@ -613,7 +658,11 @@ fn main() {
         worktree_probe: WorktreeProbeResult {
             gix_listed_linked_worktrees,
             gix_listed_including_main,
-            gix_has_create_remove_worktree_api: false,
+            gix_has_add_remove_worktree_api: true,
+            gix_has_prune_move_repair_api: false,
+            gix_worktree_add_ok,
+            gix_worktree_dirty_remove_rejected,
+            gix_worktree_clean_remove_ok,
             git_cli_worktree_add_ok,
             git_cli_dirty_remove_rejected,
             git_cli_clean_remove_ok,

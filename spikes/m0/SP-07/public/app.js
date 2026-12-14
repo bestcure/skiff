@@ -13,6 +13,8 @@ const state = {
   swRegistered: false,
   reconnectCount: 0,
   dedupReplayObserved: false,
+  snapshotFallbackCount: 0,
+  hostNotice: "",
 };
 
 const els = {
@@ -20,6 +22,7 @@ const els = {
   hostSelect: document.getElementById("host-select"),
   connStatus: document.getElementById("conn-status"),
   offlineBanner: document.getElementById("offline-banner"),
+  bannerLabel: document.getElementById("banner-label"),
   draftCount: document.getElementById("draft-count"),
   authCard: document.getElementById("auth-card"),
   pairingInput: document.getElementById("pairing-code-input"),
@@ -68,7 +71,7 @@ function renderAll() {
   els.secureBadge.textContent = window.isSecureContext ? "Secure TLS" : "Insecure";
   els.secureBadge.className = window.isSecureContext ? "pill pill-ok" : "pill pill-err";
 
-  // Conversation
+  // Conversation (User RIGHT bubble, Agent LEFT open body)
   els.chatFeed.innerHTML = "";
   for (const m of state.messages) {
     const div = document.createElement("div");
@@ -78,15 +81,29 @@ function renderAll() {
     els.chatFeed.appendChild(div);
   }
 
-  // Approvals (never optimistic; only host-authoritative status shown)
+  // Approvals (safe textContent DOM creation; never innerHTML)
   els.approvalList.innerHTML = "";
   for (const apr of state.approvals) {
     const row = document.createElement("div");
     row.className = "approval-item";
-    row.innerHTML = `
-      <div><strong>${apr.action}</strong> — <span class="apr-status">${apr.status}</span></div>
-      <div class="muted">${apr.summary}</div>
-    `;
+
+    const header = document.createElement("div");
+    const strong = document.createElement("strong");
+    strong.textContent = String(apr.action || "");
+    const statusSpan = document.createElement("span");
+    statusSpan.className = "apr-status";
+    statusSpan.textContent = String(apr.status || "");
+    header.appendChild(strong);
+    header.appendChild(document.createTextNode(" — "));
+    header.appendChild(statusSpan);
+
+    const summary = document.createElement("div");
+    summary.className = "muted";
+    summary.textContent = String(apr.summary || "");
+
+    row.appendChild(header);
+    row.appendChild(summary);
+
     if (apr.status === "pending") {
       const btn = document.createElement("button");
       btn.className = "btn-primary";
@@ -116,6 +133,8 @@ function renderAll() {
       lastSeq: state.lastSeq,
       reconnectCount: state.reconnectCount,
       dedupReplayObserved: state.dedupReplayObserved,
+      snapshotFallbackCount: state.snapshotFallbackCount,
+      hostNotice: state.hostNotice,
       localCliExecution: "NOT_SUPPORTED_ON_MOBILE",
     },
     null,
@@ -163,12 +182,19 @@ function connectWs() {
 
   ws.onmessage = (ev) => {
     const frame = JSON.parse(ev.data);
-    if (frame.frame_type === "snapshot_required" && frame.snapshot) {
+    if (
+      (frame.frame_type === "snapshot_required" || frame.frame_type === "backpressure_snapshot_required") &&
+      frame.snapshot
+    ) {
+      state.snapshotFallbackCount += 1;
       state.lastSeq = frame.snapshot.watermark_seq;
       state.messages = frame.snapshot.messages || [];
       state.approvals = frame.snapshot.pending_approvals || [];
       state.tasks = frame.snapshot.active_tasks || [];
       renderAll();
+      if (frame.frame_type === "backpressure_snapshot_required") {
+        setTimeout(() => connectWs(), 150);
+      }
       return;
     }
     if (frame.frame_type === "event" && frame.event) {
@@ -232,7 +258,7 @@ async function flushOfflineDrafts() {
   for (const item of q) {
     try {
       await sendCommand(item.command_id, "send_message", item.payload);
-      // Submit the same command_id twice on test flag to exercise host deduplication telemetry
+      // Re-submit same command_id on retry flag only after first ack to assert host idempotency
       if (item.verifyDedupRetry) {
         await sendCommand(item.command_id, "send_message", item.payload);
       }
@@ -243,6 +269,19 @@ async function flushOfflineDrafts() {
   saveDraftQueue(remaining);
   await refreshSnapshot();
 }
+
+els.hostSelect.addEventListener("change", () => {
+  if (els.hostSelect.value === "backup") {
+    state.hostNotice = "Demo fixture host unavailable (primary remains active)";
+    els.bannerLabel.textContent = state.hostNotice;
+    els.offlineBanner.classList.remove("hidden");
+  } else {
+    state.hostNotice = "";
+    els.bannerLabel.textContent = "Disconnected";
+    els.offlineBanner.classList.add("hidden");
+  }
+  renderAll();
+});
 
 els.pairBtn.addEventListener("click", async () => {
   els.authError.textContent = "";
@@ -293,20 +332,32 @@ els.composerForm.addEventListener("submit", async (e) => {
     text,
     artifact_id: state.pendingArtifact ? state.pendingArtifact.artifact_id : null,
   };
+
+  // Persist submission BEFORE network attempt so real transport loss NEVER drops drafts (CDX-W3-005)
+  const q = loadDraftQueue();
+  q.push({ command_id: cmdId, payload, verifyDedupRetry: true });
+  saveDraftQueue(q);
+
   els.msgInput.value = "";
   state.pendingArtifact = null;
   els.attachedLabel.textContent = "";
 
   if (state.offlineForced) {
-    const q = loadDraftQueue();
-    q.push({ command_id: cmdId, payload, verifyDedupRetry: true });
-    saveDraftQueue(q);
     renderAll();
     return;
   }
 
-  await sendCommand(cmdId, "send_message", payload);
-  await refreshSnapshot();
+  try {
+    await sendCommand(cmdId, "send_message", payload);
+    // Remove ONLY acknowledged command_id from persistent queue
+    saveDraftQueue(loadDraftQueue().filter((x) => x.command_id !== cmdId));
+    await refreshSnapshot();
+  } catch {
+    els.connStatus.textContent = "Offline";
+    els.connStatus.className = "pill pill-err";
+    els.offlineBanner.classList.remove("hidden");
+    renderAll();
+  }
 });
 
 els.toggleOfflineBtn.addEventListener("click", async () => {
@@ -328,6 +379,13 @@ els.simBgBtn.addEventListener("click", async () => {
   state.reconnectCount += 1;
   await refreshSnapshot();
   connectWs();
+});
+
+window.addEventListener("online", () => {
+  if (state.creds && !state.offlineForced) {
+    state.reconnectCount += 1;
+    flushOfflineDrafts().then(connectWs).catch(() => {});
+  }
 });
 
 document.addEventListener("visibilitychange", () => {
@@ -354,6 +412,5 @@ if ("serviceWorker" in navigator) {
     });
 }
 
-// Expose read-only test handle for Playwright diagnostics
 window.__skiffMobileState = state;
 renderAll();

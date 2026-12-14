@@ -1,8 +1,8 @@
 # SP-13: Recovery & Resilience (Windows Multi-Process + SQLite WAL Baseline)
 
 - **Spike ID**: `SP-13`
-- **Verdict**: **Validated with Constraints** (Multi-process UI close survival, PID+`GetProcessTimes` stale/recycled lock defense, WAL rollback & `Interrupted` partial streaming, `UnknownOutcome` external side-effect safety, artifact SHA-256 tamper/missing detection, pre-open backup SHA check + disabled routines on restore, cursor expiry `SnapshotRequired`, missed routine status, and OS reboot epoch simulation verified in Release; POSIX/macOS lock & reboot verification remains **`Blocked`** pending Wave 4)
-- **Environment**: Windows 11 (`x86_64`), Rust `1.100.1` (`--release`), `rusqlite 0.34.0` (`bundled` SQLite WAL + `backup`), `sha2 0.10.9`, `windows-sys 0.59.0` (`OpenProcess`, `GetProcessTimes`, `GetExitCodeProcess`)
+- **Verdict**: **Validated with Constraints** (Kernel-exclusive `share_mode(0)` 6-way contention, separate UI process exit survival, `GetProcessTimes` PID-reuse + fail-closed `ERROR_ACCESS_DENIED`, real worker hard-kill mid-transaction WAL rollback, single-read staging restore, `UnknownOutcome` `1->0` retry disablement, artifact SHA-256 tamper/missing checks, cursor expiry `SnapshotRequired`, missed routines, and reboot epoch simulation verified in Release; POSIX/macOS `flock`/reboot verification remains **`Blocked`** pending Wave 4)
+- **Environment**: Windows 11 (`x86_64`), Rust `1.100.1` (`--release`), `rusqlite 0.34.0` (`bundled` SQLite WAL + `backup`), `sha2 0.10.9`, `windows-sys 0.59.0` (`OpenProcess`, `GetProcessTimes`, `GetExitCodeProcess`), Win32 `share_mode(0)` exclusive file handle lock
 
 ---
 
@@ -10,13 +10,13 @@
 
 | Scenario | Verification Result | Raw Evidence |
 |---|---|---|
-| **Desktop UI Close -> Runtime Survival & Client Reconnect** | Real child worker (`sp13_worker.exe`) stayed alive after UI client #1 exited, kept incrementing SQLite WAL heartbeat, and UI client #2 reconnected observing higher counter | `ui_close_runtime_survival_hard_kill_and_pid_reuse_lock_defense` |
-| **Runtime Hard-Kill + `GetProcessTimes` PID-Reuse Defense** | Active lock rejected challenger (`ActiveConflict`); `child.kill()` recovered stale lock; live unrelated OS process (`cmd.exe`) with mismatched `create_time_100ns` rejected as recycled PID (`RecoveredStale`, no false active conflict) | `ui_close_runtime_survival_hard_kill_and_pid_reuse_lock_defense` |
-| **SQLite WAL Crash, `Interrupted` Run & Partial Stream** | Dropped uncommitted transaction rolled back `p2-uncommitted` cleanly; running tasks reconciled to `interrupted` (never silently `completed`); checkpointed partial chunks flagged `partial=1, interrupted=1` | `wal_partial_stream_unknown_external_side_effect_backup_cursor_and_reboot` |
-| **Command Deduplication & `UnknownOutcome` External Effects** | Crashed `in_flight` external side-effect command reconciled to `UnknownOutcome` with `auto_retry_eligible = 0` (`side_effect_count` stayed `1`, never auto-retried) | `wal_partial_stream_unknown_external_side_effect_backup_cursor_and_reboot` |
-| **Artifact Consistency + Consistent SQLite Backup / Restore** | Valid (`art-ok`), mutated (`CorruptArtifact`), and deleted (`MissingArtifact`) artifacts classified accurately; corrupt backup fails SHA-256 pre-open; valid restore disables routines (`enabled = 0, requires_user_confirmation = 1`) | `wal_partial_stream_unknown_external_side_effect_backup_cursor_and_reboot` |
-| **Event Cursor Expiration -> `SnapshotRequired` Fallback** | Requesting `cursor=10` behind `retained_floor_seq=41` triggers `SnapshotRequired { retained_floor_seq: 41, watermark_seq: 50 }`; valid `cursor=48` replays exact delta (`2` events) | `wal_partial_stream_unknown_external_side_effect_backup_cursor_and_reboot` |
-| **Missed Routine Visibility + OS Reboot Taxonomy** | Boot epoch advance (`1 -> 2`) invalidates old locks without assuming live OS processes survive reboot; past routines marked `Missed` (`0` blind catch-up runs); distinct actions emitted for `CliResume` (`Supported` only), `ContextReconstruction` (`Unsupported`), and `UiStateRestore` | `wal_partial_stream_unknown_external_side_effect_backup_cursor_and_reboot` |
+| **Kernel-Exclusive Lock & 6-Way Race (`CDX-W3-006`)** | `6` concurrent `sp13_worker.exe` launches racing on `runtime.lock` (`share_mode(0)`): strictly **`1` acquired lock**, all **`5` contenders exited `LOCK_CONFLICT` (`3`)** | `multi_process_ui_close_exclusive_lock_contention_and_pid_reuse_defense` |
+| **Separate UI Process Close -> Runtime Survival (`CDX-W3-008`)** | Separate OS child `--ui-client` read heartbeat and exited cleanly while `sp13_worker.exe` stayed alive (`try_wait() == None`) and incremented ticks cleanly | `multi_process_ui_close_exclusive_lock_contention_and_pid_reuse_defense` |
+| **Hard-Kill + `GetProcessTimes` PID-Reuse & Fail-Closed Query** | Hard-killing worker released `share_mode(0)` kernel handle for clean stale recovery; unrelated live process with mismatched `create_time_100ns` rejected as recycled PID; `ERROR_ACCESS_DENIED` query fails closed rather than assuming dead | `multi_process_ui_close_exclusive_lock_contention_and_pid_reuse_defense` |
+| **Real Mid-TX Hard-Kill WAL Rollback & `Interrupted` Partial Stream (`CDX-W3-008`)** | Separate OS child `--crash-mid-tx` opened `BEGIN IMMEDIATE`, wrote `p2-uncommitted`, was **hard-killed (`child.kill()`)**; fresh verifier connection proved WAL rolled back `p2-uncommitted`, reconciled `run-1` to `interrupted`, and flagged `partial=1, interrupted=1` | `real_crash_mid_tx_wal_rollback_single_read_restore_and_reboot` |
+| **External Side Effect `UnknownOutcome` Transition (`1 -> 0`)** | Seeded `in_flight` external command with `auto_retry_eligible = 1`; reconciliation reset `status = 'UnknownOutcome'` and `auto_retry_eligible = 0` (`side_effect_count` stayed `1`) | `real_crash_mid_tx_wal_rollback_single_read_restore_and_reboot` |
+| **Single-Read Verified Staging Restore (`CDX-W3-007`) & Artifacts** | Restore reads `backup.sqlite` **once** into memory, validates SHA-256 pre-open (corrupt hash refuses before disk write), writes verified bytes to exclusive staging file, disables routines (`enabled = 0, requires_user_confirmation = 1`), checkpoints WAL, and publishes atomically | `real_crash_mid_tx_wal_rollback_single_read_restore_and_reboot` |
+| **Cursor Expiry, Missed Routine & Reboot Simulation** | Stale cursor `10` behind floor `41` returned `SnapshotRequired`; boot epoch advance (`1 -> 2`) invalidated old lock without assuming live processes survive reboot; past routine marked `Missed`; distinct `CliResume` (`Supported`), `ContextReconstruction` (`Unsupported`), `UiStateRestore` emitted | `real_crash_mid_tx_wal_rollback_single_read_restore_and_reboot` |
 
 ---
 
@@ -27,7 +27,7 @@
 cargo test --release --manifest-path .\spikes\m0\SP-13\Cargo.toml -- --nocapture
 ```
 
-- **Constraints**: OS reboot simulation uses boot epoch invalidation plus live PID testing rather than triggering a physical host restart inside CI; macOS/POSIX file locking (`flock`) and process creation timestamp checks (`proc_pidinfo`/`sysctl`) remain **`Blocked`** pending Wave 4.
+- **Constraints**: OS reboot simulation exercises boot epoch change (`1 -> 2`) rather than triggering a physical host restart inside automated tests; POSIX/macOS `flock` + `sysctl`/`proc_pidinfo` process start-time checks remain **`Blocked`** pending Wave 4.
 - Raw summary JSON: [`raw/sp13-report.json`](raw/sp13-report.json)
 - Raw test log: [`raw/sp13-tests.log`](raw/sp13-tests.log)
 - Related ADR: [`ADR-013`](../../../docs/adr/ADR-013-recovery-resilience.md) (`Proposed`)

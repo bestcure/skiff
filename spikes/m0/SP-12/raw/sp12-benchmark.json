@@ -15,113 +15,124 @@
                                                                  "runtime_idle_mb":  50,
                                                                  "warm_startup_ms":  500
                                                              },
-                               "runtime_idle_sp06_daemon":  {
-                                                                "working_set_mb":  6.852,
-                                                                "private_bytes_mb":  1.797,
-                                                                "cpu_pct_over_window":  0.0
-                                                            },
-                               "self_worker_idle":  {
-                                                        "working_set_mb":  5.984,
-                                                        "private_bytes_mb":  1.656,
-                                                        "cpu_pct_over_window":  0.0
-                                                    },
+                               "runtime_idle_sp06_host":  {
+                                                              "working_set_mb":  6.926,
+                                                              "private_bytes_mb":  1.871,
+                                                              "cpu_pct_over_window":  0.0
+                                                          },
                                "multi_pty_4_concurrent":  {
                                                               "pty_count":  4,
                                                               "runtime_before_mb":  {
-                                                                                        "working_set_mb":  6.086,
-                                                                                        "private_bytes_mb":  1.656,
+                                                                                        "working_set_mb":  8.996,
+                                                                                        "private_bytes_mb":  2.477,
                                                                                         "cpu_pct_over_window":  0.0
                                                                                     },
                                                               "runtime_during_4_ptys_mb":  {
-                                                                                               "working_set_mb":  6.473,
-                                                                                               "private_bytes_mb":  1.953,
+                                                                                               "working_set_mb":  9.801,
+                                                                                               "private_bytes_mb":  3.02,
                                                                                                "cpu_pct_over_window":  0.0
                                                                                            },
-                                                              "runtime_delta_private_mb":  0.297,
+                                                              "runtime_delta_private_mb":  0.543,
+                                                              "pty_children_working_set_total_mb":  30.168,
+                                                              "pty_children_private_total_mb":  27.617,
+                                                              "pty_children_verified_alive":  4,
                                                               "runtime_after_close_mb":  {
-                                                                                             "working_set_mb":  6.406,
-                                                                                             "private_bytes_mb":  1.766,
+                                                                                             "working_set_mb":  9.738,
+                                                                                             "private_bytes_mb":  2.832,
                                                                                              "cpu_pct_over_window":  0.0
                                                                                          },
-                                                              "pty_setup_total_ms":  105.772,
-                                                              "pty_children_spawned":  4
+                                                              "pty_setup_total_ms":  132.219
                                                           },
                                "scheduler_backpressure_governor":  {
                                                                        "bounded_capacity":  256,
                                                                        "background_flood_sent":  20000,
-                                                                       "background_accepted":  256,
-                                                                       "explicitly_truncated_with_marker":  19744,
+                                                                       "background_delivered_to_consumer":  1440,
+                                                                       "explicit_drops_counted":  18560,
+                                                                       "consumer_received_truncation_marker":  true,
+                                                                       "marker_reported_dropped_count":  18560,
                                                                        "critical_slot_reserved_and_dispatched":  100,
-                                                                       "critical_dispatch_latency":  {
-                                                                                                         "samples":  100,
-                                                                                                         "p50_ms":  0.001,
-                                                                                                         "p95_ms":  0.001,
-                                                                                                         "p99_ms":  0.002,
-                                                                                                         "max_ms":  0.018
-                                                                                                     },
-                                                                       "governor_transitions":  [
-                                                                                                    "pressure=35%-\u003eNormal(bg_cap=4,main_slot_reserved=true)",
-                                                                                                    "pressure=60%-\u003eElevated(bg_cap=2,main_slot_reserved=true)",
-                                                                                                    "pressure=80%-\u003eHigh(bg_cap=1,main_slot_reserved=true)",
-                                                                                                    "pressure=95%-\u003eCritical(bg_cap=0,main_slot_reserved=true)",
-                                                                                                    "pressure=40%-\u003eNormal(bg_cap=4,main_slot_reserved=true)"
-                                                                                                ],
-                                                                       "agents_silently_killed":  0
+                                                                       "critical_concurrent_dispatch_latency":  {
+                                                                                                                    "samples":  100,
+                                                                                                                    "p50_ms":  0.0,
+                                                                                                                    "p95_ms":  0.0,
+                                                                                                                    "p99_ms":  0.002,
+                                                                                                                    "max_ms":  0.017
+                                                                                                                },
+                                                                       "governor_normal_peak_workers":  4,
+                                                                       "governor_high_throttled_peak_workers":  1,
+                                                                       "governor_critical_blocks_new_bg_admission":  true,
+                                                                       "tasks_spawned":  12,
+                                                                       "tasks_joined":  12,
+                                                                       "agents_silently_killed_measured":  0
                                                                    },
                                "remote_vs_ade_separation":  {
                                                                 "samples":  20,
-                                                                "loopback_tcp_tls_connect_p50_ms":  0.288,
-                                                                "simulated_wan_rtt_injected_ms":  60.0,
-                                                                "ade_in_process_dispatch":  {
-                                                                                                "samples":  50,
-                                                                                                "p50_ms":  0.001,
-                                                                                                "p95_ms":  0.001,
-                                                                                                "p99_ms":  0.009,
-                                                                                                "max_ms":  0.009
-                                                                                            },
-                                                                "separated_remote_overhead_p50_ms":  60.001
+                                                                "direct_ade_in_process_handler":  {
+                                                                                                      "samples":  20,
+                                                                                                      "p50_ms":  0.018,
+                                                                                                      "p95_ms":  0.033,
+                                                                                                      "p99_ms":  0.121,
+                                                                                                      "max_ms":  0.121
+                                                                                                  },
+                                                                "loopback_e2e_https_command":  {
+                                                                                                   "samples":  20,
+                                                                                                   "p50_ms":  3.177,
+                                                                                                   "p95_ms":  4.231,
+                                                                                                   "p99_ms":  14.767,
+                                                                                                   "max_ms":  14.767
+                                                                                               },
+                                                                "injected_60ms_relay_e2e_https_command":  {
+                                                                                                              "samples":  20,
+                                                                                                              "p50_ms":  77.812,
+                                                                                                              "p95_ms":  80.565,
+                                                                                                              "p99_ms":  93.055,
+                                                                                                              "max_ms":  93.055
+                                                                                                          }
                                                             },
                                "short_churn_soak":  {
-                                                        "duration_secs":  20,
-                                                        "total_events_processed":  254600,
-                                                        "t0_private_mb":  1.766,
-                                                        "mid_private_mb":  1.891,
-                                                        "end_private_mb":  1.891,
-                                                        "delta_end_minus_t0_mb":  0.125,
-                                                        "orphan_tasks":  0,
-                                                        "note":  "Short spike churn soak only; 24h mixed / 72h runtime soak scheduled in M10."
+                                                        "duration_secs":  15,
+                                                        "total_events_processed":  1910000,
+                                                        "joinset_tasks_spawned":  3820,
+                                                        "joinset_tasks_joined":  3820,
+                                                        "orphan_tasks_remaining":  0,
+                                                        "t0_private_mb":  2.832,
+                                                        "mid_private_mb":  2.785,
+                                                        "end_private_mb":  2.785,
+                                                        "delta_end_minus_t0_mb":  -0.047,
+                                                        "note":  "Short spike churn soak using JoinSet task tracking; 24h mixed / 72h runtime soak deferred to M10."
                                                     }
                            },
     "browser_ui_bench":  {
                              "desktop_browser_process_tree_idle_lazy_preview":  {
                                                                                     "process_count":  15,
-                                                                                    "total_working_set_mb":  820.266
+                                                                                    "total_working_set_mb":  835.461
                                                                                 },
-                             "virtualized_10k_rendered_dom_rows":  22,
-                             "virtualized_10k_scroll_latency":  {
-                                                                    "samples":  15,
-                                                                    "p50_ms":  2.875,
-                                                                    "p95_ms":  6.926,
-                                                                    "p99_ms":  7.96,
-                                                                    "max_ms":  7.96
-                                                                },
-                             "stream_delta_append_latency":  {
-                                                                 "samples":  40,
-                                                                 "p50_ms":  2.434,
-                                                                 "p95_ms":  3.953,
-                                                                 "p99_ms":  5.169,
-                                                                 "max_ms":  5.169
-                                                             },
+                             "virtualized_10k_rendered_dom_rows_capped_window":  22,
+                             "virtualized_10k_double_raf_paint_latency":  {
+                                                                              "samples":  15,
+                                                                              "p50_ms":  30.4,
+                                                                              "p95_ms":  31,
+                                                                              "p99_ms":  31.1,
+                                                                              "max_ms":  31.1
+                                                                          },
+                             "stream_delta_double_raf_paint_latency":  {
+                                                                           "samples":  30,
+                                                                           "p50_ms":  30.4,
+                                                                           "p95_ms":  31.1,
+                                                                           "p99_ms":  31.2,
+                                                                           "max_ms":  31.2
+                                                                       },
                              "preview_pane_active_memory":  {
                                                                 "process_count":  17,
-                                                                "total_working_set_mb":  922.348
+                                                                "total_working_set_mb":  917.766
                                                             },
                              "preview_pane_suspended_memory":  {
                                                                    "process_count":  17,
-                                                                   "total_working_set_mb":  922.27
+                                                                   "total_working_set_mb":  918.176
                                                                },
-                             "delta_preview_active_minus_idle_mb":  102.082,
-                             "delta_suspended_minus_active_mb":  -0.078
+                             "delta_preview_active_minus_idle_mb":  82.305,
+                             "delta_suspended_minus_active_mb":  0.41,
+                             "measurement_note":  "Working set across process tree overlaps shared pages; double-rAF includes 2 display vsync ticks (~16-33ms on 60Hz compositor)"
                          },
     "cross_referenced_wave1_wave3_same_host_release":  {
                                                            "sp02_cold_startup_ms":  607.69,
@@ -131,13 +142,12 @@
                                                                                           ],
                                                            "sp02_warm_target_500ms_status":  "EXCEEDED_BY_67_TO_93MS (target kept at 500ms unchanged)",
                                                            "sp10_git_50_repos_warm_p50_ms":  {
-                                                                                                 "cli":  2524.468,
-                                                                                                 "git2":  153.636,
-                                                                                                 "gix":  260.079
+                                                                                                 "cli":  2856.017,
+                                                                                                 "gix":  346.759
                                                                                              },
                                                            "sp10_git_100k_first_500_with_cg_warm_p50_ms":  {
-                                                                                                               "cli":  55.503,
-                                                                                                               "gix":  5.079
+                                                                                                               "cli":  57.206,
+                                                                                                               "gix":  9.488
                                                                                                            }
                                                        }
 }
