@@ -1,0 +1,23 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+     Running unittests src\lib.rs (.orchestration\worktrees\wave3\spikes\m0\SP-08-security-probe\target\debug\build\sp08-security-probe/4aeb4132710877af\out\sp08_security_probe-4aeb4132710877af.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\security_probe_tests.rs (.orchestration\worktrees\wave3\spikes\m0\SP-08-security-probe\target\debug\build\sp08-security-probe/08edbf05d336f861\out\security_probe_tests-08edbf05d336f861.exe)
+
+running 3 tests
+EMPIRICAL_NT_AFTER_FSCTL_UNDER_SHARE_WRITE: escaped_created=false nt_status=NTSTATUS=0xc0000280
+test cld_w2_028_ads_hardlink_dangling_symlink_and_safe_overwrite_via_ntcreatefile ... ok
+test empirical_ntcreatefile_after_reparse_vs_share_read_watcher_coexistence ... ok
+test cdx_w2_030_deterministic_repro_vs_ntcreatefile_and_share_mode_guards ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+   Doc-tests sp08_security_probe
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
