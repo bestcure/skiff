@@ -1,27 +1,30 @@
    Compiling sp13-recovery v0.1.0 (<REPO_ROOT>\spikes\m0\SP-13)
-    Finished `release` profile [optimized] target(s) in 1.87s
-     Running unittests src\lib.rs (spikes\m0\SP-13\target\release\build\sp13-recovery/f410d07d8e46db6b\out\sp13_recovery-f410d07d8e46db6b.exe)
+    Finished `release` profile [optimized] target(s) in 2.60s
+     Running unittests src\lib.rs (<TEMP>\skiff-w3r6-cargo-target\release\build\sp13-recovery/f410d07d8e46db6b\out\sp13_recovery-f410d07d8e46db6b.exe)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\bin\sp13_worker.rs (spikes\m0\SP-13\target\release\build\sp13-recovery/ca424aada8d71b74\out\sp13_worker-ca424aada8d71b74.exe)
+     Running unittests src\bin\sp13_worker.rs (<TEMP>\skiff-w3r6-cargo-target\release\build\sp13-recovery/ca424aada8d71b74\out\sp13_worker-ca424aada8d71b74.exe)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running tests\recovery_tests.rs (spikes\m0\SP-13\target\release\build\sp13-recovery/bc360b04723d16f3\out\recovery_tests-bc360b04723d16f3.exe)
+     Running tests\recovery_tests.rs (<TEMP>\skiff-w3r6-cargo-target\release\build\sp13-recovery/bc360b04723d16f3\out\recovery_tests-bc360b04723d16f3.exe)
 
-running 3 tests
+running 5 tests
+test absent_target_orphan_wal_rejected_without_touching_wal ... ok
+Junction created for <TEMP>\skiff-sp13-art-path-guard-28292\artifacts\junc_out <<===>> <TEMP>\skiff-sp13-art-path-guard-28292\outside
+test artifact_path_escape_and_reparse_point_guards ... ok
 SP13_SUMMARY_JSON={"exclusive_kernel_lock_contention_winners":1,"missed_routines_count":1,"online_backup_wal_safe_restore_ok":true,"real_kill_mid_tx_wal_rollback_ok":true,"separate_ui_exit_runtime_survived":true,"unknown_external_side_effect_retry_reset_1_to_0":true}
 test real_crash_mid_tx_wal_rollback_single_read_restore_and_reboot ... ok
 test multi_process_ui_close_exclusive_lock_contention_and_pid_reuse_defense ... ok
 SP13_CDX_W3R3_001_VERIFIED={"active_writer_conflict_rejected":true,"artifact_failure_pre_abort_ok":true,"checkpoint_busy_rejected_wal_intact":true,"crash_mid_restore_hard_kill_hot_journal_magic_and_mutation_verified":true,"mid_backup_fail_after_hot_journal_spill_wal_intact":true,"readonly_target_failure_wal_intact":true,"retry_restore_ok_and_staging_cleaned":true}
 test uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry ... ok
 
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.17s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.26s
 
    Doc-tests sp13_recovery
 

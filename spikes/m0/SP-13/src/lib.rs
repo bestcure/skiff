@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
@@ -13,7 +13,7 @@ use std::os::unix::io::AsRawFd;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 #[cfg(windows)]
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, FILETIME};
 #[cfg(windows)]
@@ -185,7 +185,11 @@ pub fn acquire_or_recover_lock(
     let mut file = match opts.open(lock_path) {
         Ok(f) => f,
         Err(e) => {
-            if e.raw_os_error() == Some(32) || e.kind() == std::io::ErrorKind::PermissionDenied {
+            #[cfg(windows)]
+            let is_conflict = e.raw_os_error() == Some(32) || e.kind() == std::io::ErrorKind::PermissionDenied;
+            #[cfg(not(windows))]
+            let is_conflict = e.kind() == std::io::ErrorKind::PermissionDenied;
+            if is_conflict {
                 let best_effort = std::fs::read_to_string(lock_path)
                     .ok()
                     .and_then(|s| serde_json::from_str::<RuntimeLockRecord>(&s).ok());
@@ -416,6 +420,59 @@ pub fn reconcile_after_crash_or_reboot(
     Ok((actions, missed_count))
 }
 
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+pub fn validate_artifact_rel_path(rel: &str) -> Result<PathBuf, &'static str> {
+    if rel.is_empty()
+        || rel.contains('\0')
+        || rel.contains(':')
+        || rel.starts_with('/')
+        || rel.starts_with('\\')
+    {
+        return Err("InvalidArtifactPath");
+    }
+    let rel_path = Path::new(rel);
+    if !rel_path.is_relative() || rel_path.is_absolute() || rel_path.has_root() {
+        return Err("InvalidArtifactPath");
+    }
+    let mut cleaned = PathBuf::new();
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(seg) => cleaned.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err("InvalidArtifactPath");
+            }
+        }
+    }
+    if cleaned.as_os_str().is_empty() {
+        return Err("InvalidArtifactPath");
+    }
+    Ok(cleaned)
+}
+
+fn path_has_reparse_or_symlink(root: &Path, rel_cleaned: &Path) -> Result<bool, std::io::Error> {
+    let mut cur = root.to_path_buf();
+    for comp in rel_cleaned.components() {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Ok(true);
+                }
+                #[cfg(windows)]
+                if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                    return Ok(true);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
+}
+
 pub fn verify_artifacts(
     conn: &Connection,
     artifact_root: &Path,
@@ -435,16 +492,21 @@ pub fn verify_artifacts(
     let mut results = Vec::new();
     for row in rows {
         let (id, expected_sha, rel) = row.map_err(|e| e.to_string())?;
-        let rel_path = Path::new(&rel);
-        if rel_path.is_absolute()
-            || rel_path
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_)))
-        {
-            results.push((id, "InvalidArtifactPath".to_string()));
-            continue;
+        let cleaned = match validate_artifact_rel_path(&rel) {
+            Ok(c) => c,
+            Err(_) => {
+                results.push((id, "InvalidArtifactPath".to_string()));
+                continue;
+            }
+        };
+        match path_has_reparse_or_symlink(artifact_root, &cleaned) {
+            Ok(true) | Err(_) => {
+                results.push((id, "InvalidArtifactPath".to_string()));
+                continue;
+            }
+            Ok(false) => {}
         }
-        let p = artifact_root.join(rel_path);
+        let p = artifact_root.join(&cleaned);
         let status = match std::fs::read(&p) {
             Ok(bytes) => {
                 if sha256_hex(&bytes) == expected_sha {
@@ -759,8 +821,8 @@ pub fn restore_from_backup_with_options(
                                                 .map(|m| m.len())
                                                 .unwrap_or(0);
                                             println!(
-                                                "RESTORE_MID_FLIGHT remaining={} journal_magic=d9d505f920a163d7 journal_bytes={} target_mutated=true",
-                                                prog.remaining, jbytes
+                                                "RESTORE_MID_FLIGHT remaining={} journal_magic=d9d505f920a163d7 journal_bytes={} target_mutated=true pre_backup_sha={}",
+                                                prog.remaining, jbytes, pre_backup_target_sha
                                             );
                                             let _ = std::io::stdout().flush();
                                             std::thread::sleep(Duration::from_secs(30));

@@ -139,8 +139,14 @@ fn multi_process_ui_close_exclusive_lock_contention_and_pid_reuse_defense() {
     drop(guard_a);
 
     // 5. PID-reuse defense: write unrelated live PID with mismatched creation timestamp
+    #[cfg(windows)]
     let mut unrelated = Command::new("cmd.exe")
         .args(["/C", "ping -n 4 127.0.0.1 >nul"])
+        .spawn()
+        .unwrap();
+    #[cfg(unix)]
+    let mut unrelated = Command::new("sh")
+        .args(["-c", "sleep 4"])
         .spawn()
         .unwrap();
     let unrelated_pid = unrelated.id();
@@ -622,7 +628,6 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
 
     // 5. Mid-restore HARD PROCESS KILL (`sp13_worker --crash-mid-restore`) AFTER hot journal + target mutation
     seed_uncheckpointed_wal("wal_before_kill", "survived-kill-wal", 1000, 40);
-    let pre_kill_main_sha = sha256_hex(&std::fs::read(&target_db).unwrap());
     let mut killer = Command::new(worker_bin_path())
         .args([
             "--crash-mid-restore",
@@ -641,9 +646,17 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
     assert!(
         k_line.contains("RESTORE_MID_FLIGHT")
             && k_line.contains("journal_magic=d9d505f920a163d7")
-            && k_line.contains("target_mutated=true"),
-        "expected mid-flight hot rollback journal signal, got: {k_line}"
+            && k_line.contains("target_mutated=true")
+            && k_line.contains("pre_backup_sha="),
+        "expected mid-flight hot rollback journal + pre_backup_sha signal, got: {k_line}"
     );
+    // State 1: Checkpointed DELETE-mode baseline SHA right before backup steps mutated target_db
+    let pre_backup_sha = k_line
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("pre_backup_sha="))
+        .expect("pre_backup_sha must be emitted")
+        .to_string();
+    assert_eq!(pre_backup_sha.len(), 64);
 
     // Independently verify from test process BEFORE hard kill that -journal has valid magic AND target_db mutated on disk
     let journal_path = PathBuf::from(format!("{}-journal", target_db.display()));
@@ -653,28 +666,75 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
     );
     let mid_flight_sha = sha256_hex(&std::fs::read(&target_db).unwrap());
     assert_ne!(
-        mid_flight_sha, pre_kill_main_sha,
-        "target_db bytes must already differ on disk during mid-flight backup"
+        mid_flight_sha, pre_backup_sha,
+        "target_db bytes must already differ from pre_backup_sha during mid-flight backup"
     );
 
     killer.kill().unwrap();
     killer.wait().unwrap();
 
-    // Confirm hot rollback journal remains intact on disk immediately post-kill
+    // State 2 (IMMEDIATELY post-kill, BEFORE opening ANY SQLite connection!):
+    // Verify -journal persists AND on-disk target_db bytes match mutated mid_flight_sha != pre_backup_sha
     assert!(
         has_valid_hot_journal_header(&journal_path),
         "hot journal must persist immediately after process kill"
     );
+    let post_kill_pre_recovery_sha = sha256_hex(&std::fs::read(&target_db).unwrap());
+    assert_eq!(
+        post_kill_pre_recovery_sha, mid_flight_sha,
+        "post-kill pre-recovery target_db must retain exact mid-flight mutated bytes"
+    );
+    assert_ne!(
+        post_kill_pre_recovery_sha, pre_backup_sha,
+        "post-kill pre-recovery target_db must differ from pre_backup_sha before journal replay"
+    );
 
-    // Reopen target_db -> SQLite automatically replays hot rollback journal -> 100% old WAL + main data intact
-    assert_old_wal_state_intact("after --crash-mid-restore hot-journal rollback");
+    // Open SQLite directly (stays in DELETE mode so post-recovery SHA compares byte-for-byte with State 1!)
     {
-        let c = open_wal_db(&target_db).unwrap();
+        let c = rusqlite::Connection::open(&target_db).unwrap();
+        let ic: String = c.query_row("PRAGMA integrity_check;", [], |r| r.get(0)).unwrap();
+        assert_eq!(ic.to_ascii_lowercase(), "ok");
         let kmarker: String = c
             .query_row("SELECT v FROM meta WHERE k='wal_before_kill'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kmarker, "survived-kill-wal");
+        let ev_cnt: i64 = c
+            .query_row("SELECT COUNT(*) FROM events WHERE seq >= 10001", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ev_cnt, TARGET_ROWS);
+        let leaked_cnt: i64 = c
+            .query_row("SELECT COUNT(*) FROM events WHERE seq < 10000", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leaked_cnt, 0);
+        let wal_cnt: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM message_parts WHERE part_id LIKE 'wal-part-%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(wal_cnt, 40);
+        let origin: String = c
+            .query_row("SELECT v FROM meta WHERE k='db_origin'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(origin, "old_main_ckpt");
     }
+
+    // State 3: Immediately after hot-journal recovery & close, target_db must match pre_backup_sha byte-for-byte!
+    assert!(
+        !journal_path.exists(),
+        "SQLite must delete hot journal after recovery"
+    );
+    let post_recovery_sha = sha256_hex(&std::fs::read(&target_db).unwrap());
+    assert_eq!(
+        post_recovery_sha, pre_backup_sha,
+        "hot-journal recovery must restore target_db byte-for-byte to State 1 (pre_backup_sha)"
+    );
+    assert_ne!(
+        post_recovery_sha, post_kill_pre_recovery_sha,
+        "recovered target_db must differ from mutated State 2 post-kill bytes"
+    );
+    assert_old_wal_state_intact("after --crash-mid-restore hot-journal rollback");
 
     // 6. Retry normal restore after interrupted restore -> succeeds & cleans up orphaned staging files!
     restore_from_backup_with_options(
@@ -740,6 +800,133 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
             "retry_restore_ok_and_staging_cleaned": true
         })
     );
+
+    drop(dir_guard);
+    assert!(!dir.exists(), "temp folder {} must be deleted cleanly", dir.display());
+}
+
+#[test]
+fn artifact_path_escape_and_reparse_point_guards() {
+    let dir_guard = TempDirGuard::new("art-path-guard");
+    let root = dir_guard.path().clone();
+    let art_dir = root.join("artifacts");
+    let outside_dir = root.join("outside");
+    std::fs::create_dir_all(art_dir.join("nested")).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let ok_bytes = b"valid-root-artifact";
+    let nested_bytes = b"valid-nested-artifact";
+    let outside_bytes = b"secret-outside-artifact";
+    std::fs::write(art_dir.join("ok.bin"), ok_bytes).unwrap();
+    std::fs::write(art_dir.join("nested/ok.bin"), nested_bytes).unwrap();
+    std::fs::write(outside_dir.join("secret.bin"), outside_bytes).unwrap();
+
+    let conn = open_wal_db(&root.join("art_paths.sqlite")).unwrap();
+    let cases = vec![
+        ("valid-root", sha256_hex(ok_bytes), "ok.bin", "Valid"),
+        ("valid-nested", sha256_hex(nested_bytes), "nested/ok.bin", "Valid"),
+        ("win-root-rel", sha256_hex(outside_bytes), r"\outside.txt", "InvalidArtifactPath"),
+        ("posix-abs", sha256_hex(outside_bytes), "/outside.txt", "InvalidArtifactPath"),
+        ("win-drive-abs", sha256_hex(outside_bytes), r"C:\outside.txt", "InvalidArtifactPath"),
+        ("win-drive-rel", sha256_hex(outside_bytes), "C:outside.txt", "InvalidArtifactPath"),
+        ("win-unc", sha256_hex(outside_bytes), r"\\server\share\outside.txt", "InvalidArtifactPath"),
+        ("parent-rel", sha256_hex(outside_bytes), "../outside.txt", "InvalidArtifactPath"),
+        ("parent-nested", sha256_hex(outside_bytes), "sub/../../outside.txt", "InvalidArtifactPath"),
+        ("ntfs-ads", sha256_hex(ok_bytes), "ok.bin:hidden", "InvalidArtifactPath"),
+        ("missing-ok", sha256_hex(ok_bytes), "nested/missing.bin", "MissingArtifact"),
+    ];
+    for (id, sha, rel, _) in &cases {
+        conn.execute(
+            "INSERT INTO artifacts (artifact_id, sha256, rel_path) VALUES (?1, ?2, ?3)",
+            params![id, sha, rel],
+        )
+        .unwrap();
+    }
+
+    #[cfg(windows)]
+    {
+        let junc = art_dir.join("junc_out");
+        let st = Command::new("cmd.exe")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junc.to_str().unwrap(),
+                outside_dir.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(st.success(), "mklink /J must succeed in temp sandbox");
+        conn.execute(
+            "INSERT INTO artifacts (artifact_id, sha256, rel_path) VALUES (?1, ?2, ?3)",
+            params!["win-junction", sha256_hex(outside_bytes), "junc_out/secret.bin"],
+        )
+        .unwrap();
+    }
+
+    let outcomes = verify_artifacts(&conn, &art_dir).unwrap();
+    for (id, _, _, expected_status) in &cases {
+        assert!(
+            outcomes.contains(&(id.to_string(), expected_status.to_string())),
+            "case {id} expected {expected_status}, got {:?}",
+            outcomes
+        );
+    }
+    #[cfg(windows)]
+    {
+        assert!(
+            outcomes.contains(&("win-junction".to_string(), "InvalidArtifactPath".to_string())),
+            "windows directory junction must return InvalidArtifactPath, got {:?}",
+            outcomes
+        );
+        let _ = std::fs::remove_dir(art_dir.join("junc_out"));
+    }
+    drop(conn);
+    drop(dir_guard);
+    assert!(!root.exists(), "temp folder {} must be deleted cleanly", root.display());
+}
+
+#[test]
+fn absent_target_orphan_wal_rejected_without_touching_wal() {
+    let dir_guard = TempDirGuard::new("orphan-wal");
+    let dir = dir_guard.path().clone();
+    let backup_db = dir.join("backup.sqlite");
+    let absent_target = dir.join("absent_target.sqlite");
+    let orphan_wal = PathBuf::from(format!("{}-wal", absent_target.display()));
+    let runtime_lock = dir.join("runtime.lock");
+
+    {
+        let b = open_wal_db(&backup_db).unwrap();
+        b.execute("INSERT INTO events VALUES (1, 'from-backup')", [])
+            .unwrap();
+    }
+    let backup_sha = create_consistent_backup(&backup_db, &dir.join("backup_snap.sqlite")).unwrap();
+    let wal_sentinel = b"ORPHAN_WAL_SENTINEL_UNTOUCHED_BYTES_0123456789";
+    std::fs::write(&orphan_wal, wal_sentinel).unwrap();
+
+    let err = restore_from_backup(
+        &dir.join("backup_snap.sqlite"),
+        &backup_sha,
+        &absent_target,
+        &runtime_lock,
+    )
+    .expect_err("absent target with orphan -wal must fail closed");
+    assert!(
+        err.contains("OrphanTargetWalDetected"),
+        "expected OrphanTargetWalDetected, got: {err}"
+    );
+    assert!(!absent_target.exists(), "absent target must not be created");
+    assert_eq!(
+        std::fs::read(&orphan_wal).unwrap(),
+        wal_sentinel,
+        "orphan -wal bytes must remain completely untouched"
+    );
+    let leftover_staging: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".restore-staging."))
+        .collect();
+    assert!(leftover_staging.is_empty(), "leftover staging files: {:?}", leftover_staging);
 
     drop(dir_guard);
     assert!(!dir.exists(), "temp folder {} must be deleted cleanly", dir.display());
