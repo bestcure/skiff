@@ -1,0 +1,17 @@
+{
+  "name": "Skiff Mobile",
+  "short_name": "Skiff",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#12101a",
+  "theme_color": "#8f7cff",
+  "description": "Remote-first mobile client for Skiff desktop hosts",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

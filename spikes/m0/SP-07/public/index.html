@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#12101a" />
+  <title>Skiff Mobile (Remote-First PWA Spike)</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="shell">
+    <header class="topbar">
+      <div class="brand-wrap">
+        <span class="brand-dot"></span>
+        <span class="brand-title">Skiff</span>
+        <span id="secure-badge" class="pill">Checking TLS...</span>
+      </div>
+      <div class="host-controls">
+        <select id="host-select" aria-label="Active Host">
+          <option value="primary">Primary Host (Remote Opt-In)</option>
+          <option value="backup">Secondary Host (Offline)</option>
+        </select>
+        <span id="conn-status" class="pill pill-warn">Unpaired</span>
+      </div>
+    </header>
+
+    <div id="offline-banner" class="banner hidden" role="status">
+      Disconnected — Drafts saved locally (<span id="draft-count">0</span> pending)
+    </div>
+
+    <main id="main-view" class="main-content">
+      <!-- Pairing / Auth Section -->
+      <section id="auth-card" class="card">
+        <h2>Pair Mobile Client</h2>
+        <p class="muted">Remote-first PWA: executes commands only via paired desktop host runtime (never runs local CLI).</p>
+        <div class="row">
+          <input id="pairing-code-input" type="text" placeholder="PAIR-XXXXXXXXXX" aria-label="Pairing Code" />
+          <button id="pair-btn" class="btn-primary">Pair Host</button>
+        </div>
+        <div id="auth-error" class="error-text"></div>
+      </section>
+
+      <!-- Tab: Overview -->
+      <section id="tab-overview" class="tab-panel hidden">
+        <div class="card">
+          <h3>Needs Attention</h3>
+          <div id="approval-list"></div>
+        </div>
+        <div class="card">
+          <h3>Active Tasks & Workers</h3>
+          <div id="task-list"></div>
+        </div>
+      </section>
+
+      <!-- Tab: Bots (Conversation-first) -->
+      <section id="tab-bots" class="tab-panel hidden">
+        <div id="chat-feed" class="chat-feed" aria-live="polite"></div>
+        <form id="composer-form" class="composer">
+          <div class="composer-tools">
+            <label class="file-btn">
+              Attach
+              <input id="file-input" type="file" hidden />
+            </label>
+            <span id="attached-label" class="muted"></span>
+            <button id="toggle-offline-btn" type="button" class="btn-secondary">Go Offline</button>
+            <button id="sim-bg-btn" type="button" class="btn-secondary">Sync Resume</button>
+          </div>
+          <div class="composer-row">
+            <textarea id="msg-input" rows="2" placeholder="Message remote main bot..."></textarea>
+            <button id="send-btn" type="submit" class="btn-primary">Send</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Tab: Inbox -->
+      <section id="tab-inbox" class="tab-panel hidden">
+        <div class="card">
+          <h3>Approvals & Notifications</h3>
+          <div id="inbox-list" class="muted">No additional unread items.</div>
+        </div>
+      </section>
+
+      <!-- Tab: Settings -->
+      <section id="tab-settings" class="tab-panel hidden">
+        <div class="card">
+          <h3>Remote & PWA Diagnostics</h3>
+          <pre id="diag-json" class="diag-pre"></pre>
+        </div>
+      </section>
+    </main>
+
+    <nav class="bottom-nav" aria-label="Mobile Navigation">
+      <button data-tab="overview" class="nav-btn">Overview</button>
+      <button data-tab="bots" class="nav-btn active">Bots</button>
+      <button data-tab="inbox" class="nav-btn">Inbox</button>
+      <button data-tab="settings" class="nav-btn">Settings</button>
+    </nav>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
