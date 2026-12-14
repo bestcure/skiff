@@ -4,49 +4,40 @@ Single Entry Point for Skiff project validation status, independent verifier ver
 
 ## 1. Current State Summary
 - **Current Milestone**: `M0 — Technical Validation` (Product implementation `apps/`, `crates/`, `packages/`: **Not Started**)
-- **Current Wave**: **Wave 3** (3-round bounded auto-rework cycle **Completed / Stopped at cap** — awaiting User Disposition)
-- **Active Branch (`Wave 3`)**: `spike/m0-wave3` (Local branch pending push approval)
-- **Latest Wave 3 Candidate SHA**: `f9d06f8c1f50bee1f4830b4b714e263e46a0d945`
-- **Public Governance / Docs Entry Branch**: `main` / `develop` (`spike/m0-wave1` holds archived reports & prompts)
-- **Wave 1 Gate (Windows)**: `Conditional Acceptance` (SHA `4db7271e81af3b1c656cee287650f5c992ca75bb`, [`DEC-002`](docs/verification/DECISIONS/DEC-002-wave1-conditional-closure.md))
-- **Wave 2 Gate (Windows)**: `Conditional Acceptance` for `SP-04`, `SP-09` (Win), `SP-10`, `SP-11`; `SP-08` remains `REWORK_REQUIRED` (SHA `faa53f10b0cab8456c61a618a8ec89f9b5b141aa`, [`DEC-003`](docs/verification/DECISIONS/DEC-003-wave2-disposition.md))
-- **Wave 3 Gate (Final Round 3 @ `f9d06f8`)**:
-  - **Codex (`-s read-only`)**: `REWORK_REQUIRED` (sole residual Blocking finding: **`CDX-W3R3-001`** on `SP-13`)
-  - **Claude Code (`dontAsk`)**: `PASS_WITH_CONSTRAINTS` (`0` Blocking, `5` Non-Blocking notes `CLD-W3R3-001`..`005`)
-  - **Latest Summary**: [`.orchestration/reports/wave3-f9d06f8/SUMMARY.md`](.orchestration/reports/wave3-f9d06f8/SUMMARY.md)
-  - **Finding Register**: [`.orchestration/FINDING_REGISTER.md`](.orchestration/FINDING_REGISTER.md)
+- **Wave 1 Gate (Windows)**: `Conditional Acceptance` (SHA `4db7271e81af3b1c656cee287650f5c992ca75bb`, [`DEC-002`](docs/decisions/DEC-002-wave1-conditional-closure.md))
+- **Wave 2 Gate (Windows)**: `Conditional Acceptance` for `SP-04`, `SP-09` (Win), `SP-10`, `SP-11`; `SP-08` remains `REWORK_REQUIRED` (SHA `faa53f10b0cab8456c61a618a8ec89f9b5b141aa`, [`DEC-003`](docs/decisions/DEC-003-wave2-conditional-closure.md))
+- **Wave 3 Gate (Windows / Emulation Scope)**:
+  - **Conditionally Accepted (`f9d06f8c1f50bee1f4830b4b714e263e46a0d945`, [`DEC-004`](docs/decisions/DEC-004-wave3-disposition.md))**: `SP-06`, `SP-07` (Desktop Emulation only; iPhone `Blocked`), `SP-12`, `SP-08-security-probe`, `SP-10-gix-probe`
+  - **Git Engine Primary Candidate**: **`gix` + Git CLI Hybrid Engine** (`ADR-008` remains `Proposed` until Wave 5; Wave 2 `git2` benchmarks preserved; `uluru` `MPL-2.0` attribution in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md))
+  - **`SP-13` R4 Focused Remediation (`spike/m0-wave3` @ `ff1e44b385619502b04d866e36b9708bc972da9e`)**: **`REWORK_REQUIRED`** *(Single-shot cap stopped; Codex = `APPROVE_SP13_R4`, Claude Code = `FAIL_BLOCKING_FOUND` on [`CLD-W3R4-001`](.orchestration/reports/wave3-r4-ff1e44b/SUMMARY.md) test hot-journal proof)*
+- **Wave 4 Gate (`SP-14` Cross-Device Prep @ `spike/m0-wave4` `3ee7740903cc21a3ded53c5f3c43197d063a40d1`)**:
+  - **Rounds Executed**: `3 of 3` (auto-rework **Stopped at cap**)
+  - **Codex R3 (`-s read-only`)**: **`REWORK_REQUIRED`** (`CDX-W4R3-001`, `CDX-W4R3-002` Blocking; `CDX-W4R3-003` Non-Blocking)
+  - **Claude Code R3 (`dontAsk`)**: **`FAIL_BLOCKING_FOUND`** (`CLD-W4R3-001` Blocking — same `run-macbook-wave4.sh` heredoc stdin defect as `CDX-W4R3-001`; `CLD-W4R3-002`..`006` Non-Blocking; Rust `sp14_host` & `2/2` Windows harness tests passed 3x with `0` warnings & `0` leaked temp dirs)
+  - **Physical Hardware (`MacBook`, `iPhone`, Live `Tailscale Direct/DERP`, Physical `Reboot`)**: **`Blocked — Pending Physical Execution & User Fix Approval`**
+- **Latest Reports**:
+  - Wave 3 R3 Summary: [`.orchestration/reports/wave3-f9d06f8/SUMMARY.md`](.orchestration/reports/wave3-f9d06f8/SUMMARY.md)
+  - Wave 3 R4 (`SP-13`) Summary: [`.orchestration/reports/wave3-r4-ff1e44b/SUMMARY.md`](.orchestration/reports/wave3-r4-ff1e44b/SUMMARY.md)
+  - Wave 4 R3 (`SP-14`) Summary: [`.orchestration/reports/wave4-3ee7740/SUMMARY.md`](.orchestration/reports/wave4-3ee7740/SUMMARY.md)
+  - Finding Register: [`.orchestration/FINDING_REGISTER.md`](.orchestration/FINDING_REGISTER.md)
 
 ## 2. Spike & Probe Status Overview
 
-### Wave 3 & Targeted Probes (`spike/m0-wave3` @ `f9d06f8c1f50bee1f4830b4b714e263e46a0d945`)
-| Item | Scope / ADR | Codex R3 Verdict | Claude Code R3 Verdict | Current Status / Key Constraints |
-|---|---|---|---|---|
-| `SP-08-security-probe` | Safe Handle-Based File Probe (`af49cd7`) | `Acceptable` | Covered in R1/R2 (`Acceptable`) | Proves `NtCreateFile(RootDirectory)` + `GetFinalPathNameByHandleW` + ADS `:stream` rejection + non-writable `FILE_SHARE_WRITE=0` fail-closed. **Note**: Formal `SP-08` remains `REWORK_REQUIRED`; real-agent `L2`/`L3` isolation remains `Not Verified`; unattended `Autonomous` denied (`CLD-W2-028`). |
-| `SP-10-gix-probe` | `gix` vs `git2` vs Git CLI Probe | `Acceptable` | Covered in R1/R2 | Read-only status/history parity (0-byte Korean path exact); CLI retains worktree (`add_worktree`/`remove_worktree`) + mutations. `uluru` (`MPL-2.0`) attribution required if `gix` stays in dependency tree. |
-| `SP-06` | Remote Protocol (`ADR-010` Proposed) | `Validated with Constraints` | `PASS_WITH_CONSTRAINTS` (`3/3`) | mTLS/TLS SPKI fingerprint pin + loopback/explicit remote mode + pairing token 1-use + lease + cursor/snapshot recovery verified (`TlsConnector::connect` `BadSignature` & match). Real Tailscale/Funnel header + POSIX runtime remain `Blocked`/`Pending Wave 4`. |
-| `SP-07` | Mobile / PWA (`ADR-011` Proposed) | `Validated with Constraints` (Emulation) / `Blocked` (iPhone) | `PASS_WITH_CONSTRAINTS` (`1/1`, Edge `390x844`) | Mobile emulation verified (`#17171c`/`#c5c8ed`, pre-send `localStorage`, single-flight `flushOfflineDrafts` + concurrent abort guard). Real iPhone Safari/PWA TLS/install/background suspend remains `Blocked` (Wave 4). |
-| `SP-12` | Performance Benchmark (`ADR-012` Proposed) | `Validated with Constraints` | `PASS_WITH_CONSTRAINTS` (`0` warnings) | Release idle `6.957 MB` WS / `1.910 MB` Private; 4-PTY delta `+0.156 MB` (`29.668 MB` children Private); bounded queue/semaphore + backpressure (`2552/2552` soak); visible `30.7ms` render; `0.018ms` ADE / `2.158ms` local TLS vs `77.342ms` 60ms-proxy. Initial `50MB`/`200MB`/`1.5s`/`500ms` targets preserved unchanged. |
-| `SP-13` | Recovery / Resilience (`ADR-013` Proposed) | `REWORK_REQUIRED` (`CDX-W3R3-001`) | `PASS_WITH_CONSTRAINTS` (`2/2`) | 6-way `share_mode(0)` contention `1/5`, `--ui-client` survival, `--crash-mid-tx` kill/rollback, `MoveFileExW` sentinel replace pass. **Blocking (`CDX-W3R3-001`)**: `restore_from_backup` in `SP-13/src/lib.rs:489` deletes live target DB `-wal`/`-shm` sidecars *before* `MoveFileExW`, risking target DB corruption if replace fails. POSIX `flock`/`sysctl` blocked until Wave 4. |
+| Item | Branch / SHA | Verifier Verdicts | Current M0 Status / Constraints |
+|---|---|---|---|
+| `SP-08-security-probe` (`CDX-W2-030`/`CLD-W2-028`) | `spike/m0-wave3` (`af49cd7`) | Codex `Acceptable`, Claude `Passed` | Probe baseline accepted (`DEC-004`). **Formal `SP-08` stays `REWORK_REQUIRED`**; real-agent `L2`/`L3` = `Not Verified`; unattended `Autonomous`/`Custom` = `Denied`. |
+| `SP-10-gix-probe` (`gix` + CLI Primary Candidate) | `spike/m0-wave3` (`f9d06f8`) | Codex `Acceptable`, Claude `Passed` | Provisional primary candidate (`DEC-004`); `ADR-008` `Proposed` until Wave 5; `uluru` (`MPL-2.0`) added to `THIRD_PARTY_NOTICES.md`. |
+| `SP-06`, `SP-07` (Emul), `SP-12` (`ADR-010..012` `Proposed`) | `spike/m0-wave3` (`f9d06f8`) | Codex `Validated w/ Constraints`, Claude `PASS_WITH_CONSTRAINTS` | **Conditionally Accepted** (`DEC-004`) in Windows/emulation scope; initial targets (`50MB`/`200MB`/`1.5s`/`500ms`) & `24h`/`72h` soak unchanged. |
+| `SP-13` R4 (`ADR-013` `Proposed`) | `spike/m0-wave3` (`ff1e44b`) | Codex `APPROVE_SP13_R4` / Claude `FAIL_BLOCKING_FOUND` | **`REWORK_REQUIRED`** (`CLD-W3R4-001` test hot-journal proof + `CLD-W3R4-002` macOS `__errno_location`); excluded from `SP-14` dependencies. |
+| `SP-14` (`ADR-014` `Proposed`) & MacBook/iPhone Kit | `spike/m0-wave4` (`3ee7740`) | Codex `REWORK_REQUIRED` (`CDX-W4R3-001`/`002`) / Claude `FAIL_BLOCKING_FOUND` (`CLD-W4R3-001`) | Windows Rust harness verified (`2/2`, `0` warnings, `0` temp leaks, `0.129ms` Keep-Alive RTT / `24us` ADE); **`run-macbook-wave4.sh` requires 1-line `python3 -c` fix (`CDX-W4R3-001`/`CLD-W4R3-001`) before MacBook execution**. Physical MacBook/iPhone/Tailscale stay `Blocked`. |
 
-### Prior Waves Baseline
-- **Wave 1 (`spike/m0-wave1` @ `4db7271`)**: `SP-01`, `SP-02` (Windows), `SP-03` (w/ `CDX-006` contracts), `SP-05` -> **Conditionally Accepted (Windows)**; macOS/POSIX `Blocked`.
-- **Wave 2 (`spike/m0-wave2` @ `faa53f1`)**: `SP-04`, `SP-09` (Windows), `SP-10`, `SP-11` -> **Conditionally Accepted (Windows)**; `SP-08` -> **`REWORK_REQUIRED`** (`CDX-W2-030`, `CLD-W2-028`, M1 Security Broker + L2/L3 isolation pending).
-- **Proposed ADRs (`ADR-001`..`ADR-013`)**: All remain **Proposed** (none finalized).
-
-## 3. Residual Constraints & Blocking Root Cause
-- **Sole Wave 3 Blocking Finding — `CDX-W3R3-001` (`SP-13/src/lib.rs:489`)**:
-  - **Root Cause**: `restore_from_backup` unlinks live `<target>-wal` and `<target>-shm` before atomic file replacement, so a failed `MoveFileExW` leaves the existing main DB paired with discarded WAL frames.
-  - **Recommended Design Fix**: Verify/stage backup DB + companion `-wal`/`-shm` into an isolated pre-swap staging area (or open-exclusively snapshot/backup), perform atomic swap/rename of the primary DB cleanly, and clean sidecars **only after** commit/swap succeeds (plus clean rollback on swap failure).
-- **Platform & Validation Constraints**:
-  - **macOS & Physical iPhone**: `Blocked` until Wave 4 physical hardware execution (`SP-01..SP-14`, est. `~50–70 min` per [`docs/verification/macos-platform-repro.md`](docs/verification/macos-platform-repro.md)).
-  - **Physical Tailnet / DERP / Funnel**: `Blocked` until cross-device Wave 4 run.
-  - **Real Agent `L2`/`L3` OS Sandboxing (`SP-08`)**: `Not Verified`; unattended `Autonomous` & unverified `Custom` execution disabled by policy.
+## 3. Remaining Blocking Findings
+1. **`CLD-W3R4-001` (`SP-13`, `ff1e44b`)**: Online Backup hot-journal recovery mechanism works (Claude verified manually on 6,000 pages), but `recovery_tests.rs` needs larger DB/step count asserting `-journal` magic header & target mutation before kill. (`CLD-W3R4-002`: replace `libc::__errno_location()` with `std::io::Error::last_os_error()` for macOS compile.)
+2. **`CDX-W4R3-001` / `CLD-W4R3-001` (`SP-14` Kit, `3ee7740`)**: `run-macbook-wave4.sh` line 35 uses `python3 - <<'PY'`, which consumes heredoc script from stdin instead of piped log data (`0` bytes collected). Must change to `python3 -c "..."` before MacBook run.
+3. **`CDX-W4R3-002` (`SP-14` Test, `3ee7740`)**: Bounded WSS revocation & `host.shutdown()` logic exists, but deterministic slow-consumer socket-stall backpressure cancellation test is not yet forced empirically (`recv` stall / slow sink).
 
 ## 4. Pending User Decisions / Approval Gates
-1. **Wave 3 (`CDX-W3R3-001`) Disposition**:
-   - **Option A**: Conditionally Accept Wave 3 (`SP-06/07/12` + probes) and register `CDX-W3R3-001` as a mandatory M1 Recovery Engine contract (matching Wave 1/2 precedent); OR
-   - **Option B**: Authorize a targeted 1-shot `SP-13` R4 patch + focused re-verification before closing Wave 3.
-2. **Branch Push (`spike/m0-wave3`)**:
-   - Currently kept local pending explicit user approval (`main`, `develop`, `spike/m0-wave1` host synced docs/reports cleanly).
-3. **Wave 4 (`SP-14` + MacBook / iPhone Hardware Verification)**:
-   - Do **NOT** start until user approves Wave 4 launch and schedules physical MacBook + iPhone test session (`~50–70 min`).
+1. **Authorize 1-line MacBook Script Fix (`CDX-W4R3-001`/`CLD-W4R3-001`) + Optional `SP-14` Test Hardening (`CDX-W4R3-002`)** before running `run-macbook-wave4.sh` on MacBook (required so MacBook logs are non-empty).
+2. **Wave 4 Physical Hardware Execution Approval & Timing** (Est. **~55–75 min** per [`docs/verification/macos-platform-repro.md`](docs/verification/macos-platform-repro.md) & [`spikes/m0/SP-14/kit/`](spikes/m0/SP-14/kit/)): schedule physical Windows Host -> MacBook -> real iPhone Safari/PWA TLS trust & Tailscale Direct/DERP verification.
+3. **`SP-13` (`CLD-W3R4-001` + `CLD-W3R4-002`) Closure Timing**: Authorize a targeted test+macOS-errno fix commit prior to Wave 5, or defer `CLD-W3R4-001`/`002` into M1 persistence recovery scope (keeping `SP-13` excluded from Wave 4 normal path).
+4. **Wave 5 Final Gate & ADR Approval**: Remains **Locked / Not Started**.
