@@ -1,0 +1,121 @@
+{
+  "os": "windows",
+  "arch": "x86_64",
+  "gix_version": "0.91.0",
+  "gix_license": "MIT OR Apache-2.0",
+  "git_cli_version": "git version 2.52.0.windows.1",
+  "fixture_100k_gen_ms": 1677.092,
+  "workspace_50_repos_status": {
+    "repo_count": 50,
+    "dirty_repo_count": 10,
+    "gix_dirty_detected": 10,
+    "cli_dirty_detected": 10,
+    "gix": {
+      "first_iter_ms": 1537.872,
+      "warm_p50_ms": 260.079,
+      "warm_min_ms": 253.859,
+      "warm_max_ms": 271.163
+    },
+    "git_cli": {
+      "first_iter_ms": 2970.071,
+      "warm_p50_ms": 2510.698,
+      "warm_min_ms": 2428.743,
+      "warm_max_ms": 2564.744
+    }
+  },
+  "linear_100k_history": {
+    "first_500_parity_exact_order": true,
+    "full_count": 100000,
+    "gix_first_500_no_cg": {
+      "first_iter_ms": 995.351,
+      "warm_p50_ms": 980.85,
+      "warm_min_ms": 953.526,
+      "warm_max_ms": 1498.587
+    },
+    "git_cli_first_500_no_cg": {
+      "first_iter_ms": 353.068,
+      "warm_p50_ms": 409.414,
+      "warm_min_ms": 355.821,
+      "warm_max_ms": 473.223
+    },
+    "gix_full_count_no_cg": {
+      "first_iter_ms": 285.808,
+      "warm_p50_ms": 289.312,
+      "warm_min_ms": 287.299,
+      "warm_max_ms": 367.89
+    },
+    "git_cli_full_count_no_cg": {
+      "first_iter_ms": 411.818,
+      "warm_p50_ms": 458.048,
+      "warm_min_ms": 421.677,
+      "warm_max_ms": 465.241
+    },
+    "commit_graph_write_ms": 636.988,
+    "gix_first_500_with_cg": {
+      "first_iter_ms": 10.577,
+      "warm_p50_ms": 5.079,
+      "warm_min_ms": 4.522,
+      "warm_max_ms": 5.698
+    },
+    "git_cli_first_500_with_cg": {
+      "first_iter_ms": 53.874,
+      "warm_p50_ms": 55.503,
+      "warm_min_ms": 50.584,
+      "warm_max_ms": 60.251
+    },
+    "gix_full_count_with_cg": {
+      "first_iter_ms": 50.004,
+      "warm_p50_ms": 54.343,
+      "warm_min_ms": 54.302,
+      "warm_max_ms": 56.409
+    },
+    "git_cli_full_count_with_cg": {
+      "first_iter_ms": 91.486,
+      "warm_p50_ms": 94.469,
+      "warm_min_ms": 87.492,
+      "warm_max_ms": 95.419
+    }
+  },
+  "skewed_merge_dag": {
+    "total_commits": 4201,
+    "gix_date_order_first_500_exact_eq_cli_date_order": true,
+    "gix_date_order_first_500_set_eq_cli_date_order": true,
+    "gix_topo_order_first_500_exact_eq_cli_date_order": false,
+    "gix_by_commit_time_first_500_exact_eq_cli_date_order": false,
+    "gix_date_order_first_500": {
+      "first_iter_ms": 46.84,
+      "warm_p50_ms": 47.105,
+      "warm_min_ms": 46.085,
+      "warm_max_ms": 48.778
+    },
+    "git_cli_date_order_first_500": {
+      "first_iter_ms": 57.515,
+      "warm_p50_ms": 64.157,
+      "warm_min_ms": 60.018,
+      "warm_max_ms": 72.041
+    }
+  },
+  "korean_utf8_status": {
+    "expected_utf8_path": "한글_폴더/테스트_문서.txt",
+    "gix_detected_paths": [
+      "한글_폴더/테스트_문서.txt"
+    ],
+    "exact_utf8_match": true
+  },
+  "worktree_probe": {
+    "gix_listed_linked_worktrees": 1,
+    "gix_listed_including_main": 2,
+    "gix_has_create_remove_worktree_api": false,
+    "git_cli_worktree_add_ok": true,
+    "git_cli_dirty_remove_rejected": true,
+    "git_cli_clean_remove_ok": true
+  },
+  "wave2_git2_reference_notes": {
+    "source_commit_note": "Wave 2 spike/m0-wave2:spikes/m0/SP-10/raw/sp10-benchmark.json (libgit2 via git2)",
+    "workspace_50_repos_warm_p50_ms": 153.636,
+    "linear_100k_full_count_warm_p50_ms": 673.895,
+    "linear_100k_topo_time_500_warm_p50_ms": 690.038,
+    "skewed_merge_topo_time_500_warm_p50_ms": 27.1,
+    "libgit2_license_note": "GPLv2 with linking exception (static linking vs Apache-2.0 distribution review noted)"
+  }
+}

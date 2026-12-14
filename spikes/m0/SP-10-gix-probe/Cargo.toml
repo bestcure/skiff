@@ -1,0 +1,10 @@
+[package]
+name = "sp10-gix-probe"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[dependencies]
+gix = { version = "0.91.0", default-features = false, features = ["sha1", "max-performance", "status", "revision", "worktree-mutation"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
