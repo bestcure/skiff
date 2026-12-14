@@ -77,9 +77,9 @@ Launch `"$BIN"` **without** `--sp02-probe` and press each physical key combinati
 
 ## 3. Consolidated MacBook & iPhone Wave 4 Verification Runbook (`SP-01..SP-14`)
 
-> **User Request Timing Rule**: Windows results **never** satisfy macOS or real iPhone acceptance. **Wave 4 (`spike/m0-wave4`) is ready for physical MacBook & iPhone execution.** Request physical hardware execution time from the user, supplying the automated kit under [`spikes/m0/SP-14/kit/`](../../spikes/m0/SP-14/kit/) (`MACBOOK_RUNBOOK.md`, `IPHONE_CHECKLIST.md`, `start-windows-host.ps1`, `run-macbook-wave4.sh`, estimated total runtime **~55–75 min**).
-> **SP-13 Containment**: `SP-13` remains `REWORK_REQUIRED` (`CLD-W3R4-001` & `CLD-W3R4-002` `libc::__errno_location()` macOS compile gap); `run-macbook-wave4.sh` marks `sp13-recovery-posix` `SKIPPED (BLOCKED)` and `SP-14` does not depend on `SP-13` restore paths.
-> **MacBook Script Pre-Execution Gate (`CDX-W4R3-001` / `CLD-W4R3-001`)**: Wait for user approval to switch `python3 - ... <<'PY'` to `python3 -c "..."` in `spikes/m0/SP-14/kit/run-macbook-wave4.sh` line 35 before executing on MacBook (currently piped stdin is consumed by the heredoc, leaving collected logs at `0` bytes).
+> **User Request Timing Rule**: Windows results **never** satisfy macOS or real iPhone acceptance. Automated kit verification on `spike/m0-wave4` (`022fe51`) resolved heredoc stdin (`SP14_KIT_SANITIZER_ALL_PASS`). Request physical hardware execution time (~**55–75 min** total; ~**20–25 min** active hands-on) using [`spikes/m0/SP-14/kit/`](../../spikes/m0/SP-14/kit/) (`MACBOOK_RUNBOOK.md`, `IPHONE_CHECKLIST.md`, `start-windows-host.ps1`, `run-macbook-wave4.sh`).
+> **SP-13 Containment**: `SP-13` R5 (`ef1e1e9`) remains `REWORK_REQUIRED` (`CDX-W3R5-001`/`002`; `CLD-W3R4-002` `last_os_error()` applied, macOS compile unverified); `run-macbook-wave4.sh` runs `sp13-recovery-posix` only as an independent POSIX compile/test probe and `SP-14` does **not** wire `SP-13` restore into normal cross-device execution.
+> **Wave 4 R4 Pre-Execution Safety Caveat (`CDX-W4R4-001..004` / `CLD-W4R4-001`)**: Until Option A micro-patch closes `CDX-W4R4-003`/`004` and `CDX-W4R4-002`, run `start-windows-host.ps1` only with default `-DataDir` (`%TEMP%\skiff-sp14-live-host`) or a brand-new empty, space-free folder (never an existing folder), and keep live session reconnect backlogs `< 64` events.
 
 | Spike | Required macOS / iPhone Verification Scope | Est. Duration | Exact Runbook Command / Action (On Candidate `<SHA>`) |
 |---|---|---|---|

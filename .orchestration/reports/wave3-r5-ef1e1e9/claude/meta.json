@@ -1,0 +1,20 @@
+{
+    "agent":  "claude",
+    "candidate_sha":  "ef1e1e95c698bcad230c217608b7c1c6e1ce9ec9",
+    "verified_worktree_sha":  "ef1e1e95c698bcad230c217608b7c1c6e1ce9ec9",
+    "worktree_clean":  true,
+    "worktree_dirty_files":  "",
+    "tracked_diff_empty":  true,
+    "bypass_flags_used":  false,
+    "permission_mode":  "dontAsk + permission-prompts=none + disallowedTools=Edit,Write,NotebookEdit",
+    "permission_denials_count":  0,
+    "result_is_error":  false,
+    "status":  "COMPLETED",
+    "exit_code":  0,
+    "timed_out":  false,
+    "elapsed_ms":  259872,
+    "raw_report_exists":  true,
+    "raw_report_sha256":  "788145c242236a0fbb09dae3deee2bc0ff1982e1531f0e0337c75bc81131d9f9",
+    "raw_stream_sha256":  "19ce3a40a3d82a81e4cfb051e5e3bf3f91e50258c5264bf1d852a9584f1d4a0f",
+    "executed_at":  "2026-12-14T13:48:48.5467546+09:00"
+}
