@@ -1,7 +1,7 @@
 # Contributing to Skiff
 
 > **Current Stage**: **M0 Technical Validation (Pre-alpha / Research & Development)**. Product implementation (`apps/`, `crates/`, `packages/`) has not started yet.
-> **License Status**: **Apache-2.0 (Candidate — pending maintainer finalization)**
+> **License**: **Apache-2.0** ([`LICENSE`](LICENSE); third-party notices in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md))
 
 Thank you for your interest in contributing to **Skiff**!
 
@@ -24,4 +24,4 @@ Thank you for your interest in contributing to **Skiff**!
 ## 4. Submitting Pull Requests
 1. Reference the related Spike/Milestone ID or Issue.
 2. Confirm clean static/unit/integration verification outputs in your PR description.
-3. By submitting a contribution, you agree that your work is licensed under the candidate project license in [`LICENSE`](LICENSE) once finalized.
+3. By submitting a contribution, you agree that your contribution is licensed under the [`Apache-2.0`](LICENSE) license (unless an explicit separate third-party notice applies).

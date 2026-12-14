@@ -41,3 +41,6 @@ test-results/
 *.pfx
 .DS_Store
 Thumbs.db
+
+# Original concept UI PNGs (excluded from public repo; preserved offline outside repo)
+SKIFF_FINAL_DESIGN/references/*.png

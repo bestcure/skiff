@@ -7,7 +7,7 @@ A lightweight, local-first, conversation-driven development environment for huma
 > **Current Stage**: **M0 Technical Validation**
 > **Product Implementation**: **Not Started** (`apps/`, `crates/`, `packages/` do not exist yet)
 > **Release Status**: **Pre-alpha / Research & Development**
-> **License**: [`Apache-2.0`](LICENSE) *(Candidate — pending maintainer final approval)*
+> **License**: [`Apache-2.0`](LICENSE) *(Skiff original code & docs; third-party dependencies governed by [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md))*
 
 ---
 
@@ -34,7 +34,15 @@ Skiff is designed around nine core architectural principles ([`SKIFF_FINAL_DESIG
 - **Normative Specification (Single Source of Truth)**: [`SKIFF_FINAL_DESIGN/`](SKIFF_FINAL_DESIGN/)
 - **Visual System**: Lavender Dark Material-inspired palette & compact developer typography ([`01-product-ux.md`](SKIFF_FINAL_DESIGN/docs/01-product-ux.md))
 - **Proposed ADRs (Pending M0 Completion & Approval)**: [`docs/adr/`](docs/adr/) (`ADR-001`..`ADR-009` — all `Proposed`, not locked)
-- **Live M0 Status & Finding Register**: [`.orchestration/STATUS.md`](.orchestration/STATUS.md) · [`.orchestration/FINDING_REGISTER.md`](.orchestration/FINDING_REGISTER.md)
+- **Live M0 Status Entrypoint (Default Branch)**: [`.orchestration/STATUS.md`](.orchestration/STATUS.md) · [`.orchestration/FINDING_REGISTER.md`](.orchestration/FINDING_REGISTER.md) · [`.orchestration/WORKFLOW.md`](.orchestration/WORKFLOW.md)
+
+## Repository Branch Layout
+
+- `main`: Clean baseline, normative text specification ([`SKIFF_FINAL_DESIGN/`](SKIFF_FINAL_DESIGN/)), license/governance docs, and live orchestration status entrypoint ([`.orchestration/STATUS.md`](.orchestration/STATUS.md))
+- `develop`: Integration branch aligned with `main`
+- `spike/m0-wave1`: Wave 0–1 PoC spikes (`SP-01`, `SP-02`, `SP-03`, `SP-05`), Wave 1–2 orchestration reports, and decision records
+- `spike/m0-wave2`: Wave 2 PoC spikes (`SP-04`, `SP-08`, `SP-09`, `SP-10`, `SP-11`) and `ADR-005`..`ADR-009` (`Proposed`)
+- `spike/m0-wave3` *(Active Track A)*: `SP-08` Security Probe, minimal `gix` comparison Probe, and Wave 3 (`SP-06`, `SP-07`, `SP-12`, `SP-13`)
 
 ## Platform & Verification Status
 
@@ -50,5 +58,5 @@ Skiff is designed around nine core architectural principles ([`SKIFF_FINAL_DESIG
 ## Contributing & Security
 
 - Governance & PR workflow: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
-- License & Third-Party Notices: [`LICENSE`](LICENSE) *(Apache-2.0 Candidate)* · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+- License & Third-Party Notices: [`LICENSE`](LICENSE) *(Apache-2.0)* · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 - Vulnerability reporting & hygiene rules: [`SECURITY.md`](SECURITY.md) · [`Public Security Audit`](docs/verification/public-repo-security-audit.md)
