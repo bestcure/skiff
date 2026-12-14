@@ -100,28 +100,30 @@ case "$RAW_ARCH" in
 esac
 
 MISSING_TOOLS=()
+: > "$TEMP_STAGE/00-prereqs.raw"
 {
   echo "timestamp_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "sw_vers=$(sw_vers -productVersion 2>/dev/null || echo non-macos)"
   echo "arch=$RAW_ARCH"
   echo "arch_class=$ARCH_CLASS"
-  for tool in xcode-select rustc cargo node pnpm python3 git tailscale; do
-    if command -v "$tool" >/dev/null 2>&1; then
-      case "$tool" in
-        rustc|cargo) echo "$tool=$($tool --version)" ;;
-        node) echo "node=$($tool --version)" ;;
-        pnpm) echo "pnpm=$($tool --version)" ;;
-        python3) echo "python3=$($tool --version 2>&1)" ;;
-        git) echo "git=$($tool --version)" ;;
-        xcode-select) echo "xcode_select=$($tool -p 2>/dev/null || echo installed)" ;;
-        tailscale) echo "tailscale=installed" ;;
-      esac
-    else
-      echo "MISSING_TOOL=$tool"
-      MISSING_TOOLS+=("$tool")
-    fi
-  done
-} | sanitize_stream --fail-on-empty > "$OUT_DIR/00-prereqs.txt"
+} >> "$TEMP_STAGE/00-prereqs.raw"
+for tool in xcode-select rustc cargo node pnpm python3 git tailscale; do
+  if command -v "$tool" >/dev/null 2>&1; then
+    case "$tool" in
+      rustc|cargo) echo "$tool=$($tool --version)" ;;
+      node) echo "node=$($tool --version)" ;;
+      pnpm) echo "pnpm=$($tool --version)" ;;
+      python3) echo "python3=$($tool --version 2>&1)" ;;
+      git) echo "git=$($tool --version)" ;;
+      xcode-select) echo "xcode_select=$($tool -p 2>/dev/null || echo installed)" ;;
+      tailscale) echo "tailscale=installed" ;;
+    esac >> "$TEMP_STAGE/00-prereqs.raw"
+  else
+    echo "MISSING_TOOL=$tool" >> "$TEMP_STAGE/00-prereqs.raw"
+    MISSING_TOOLS+=("$tool")
+  fi
+done
+sanitize_stream --fail-on-empty < "$TEMP_STAGE/00-prereqs.raw" > "$OUT_DIR/00-prereqs.txt"
 cat "$OUT_DIR/00-prereqs.txt"
 
 python3 - "$OUT_DIR/00-summary.json" "$RAW_ARCH" "$ARCH_CLASS" "${MISSING_TOOLS[*]:-}" <<'PY'

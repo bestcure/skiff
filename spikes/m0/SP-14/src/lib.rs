@@ -1198,6 +1198,17 @@ async fn bounded_close_ws(ws_tx: &mut futures_util::stream::SplitSink<WebSocket,
     bounded_close_ws_sink(ws_tx, Duration::from_millis(75)).await;
 }
 
+async fn wait_flag_true(rx: &mut watch::Receiver<bool>, pend_when_closed: bool) -> bool {
+    let became_true = rx.wait_for(|v| *v).await.is_ok();
+    if became_true {
+        true
+    } else if pend_when_closed {
+        std::future::pending::<bool>().await
+    } else {
+        *rx.borrow()
+    }
+}
+
 pub async fn drive_ws_outbound<S: WsSink>(
     sink: &mut S,
     out_rx: &mut mpsc::Receiver<String>,
@@ -1223,17 +1234,17 @@ pub async fn drive_ws_outbound<S: WsSink>(
 
         let next_msg = tokio::select! {
             biased;
-            _ = revoke_rx.changed() => {
+            _ = wait_flag_true(revoke_rx, true) => {
                 bounded_close_ws_sink(sink, close_timeout).await;
                 return WsExitReason::Revoked;
             }
-            _ = host_shutdown_rx.changed() => {
+            _ = wait_flag_true(host_shutdown_rx, true) => {
                 bounded_close_ws_sink(sink, close_timeout).await;
                 return WsExitReason::HostShutdown;
             }
-            res_ovf = overflow_rx.changed() => {
+            ovf = wait_flag_true(overflow_rx, false) => {
                 bounded_close_ws_sink(sink, close_timeout).await;
-                if res_ovf.is_ok() && *overflow_rx.borrow() {
+                if ovf {
                     return WsExitReason::QueueOverflow;
                 }
                 return WsExitReason::ClientClosed;
@@ -1255,10 +1266,10 @@ pub async fn drive_ws_outbound<S: WsSink>(
 
             tokio::select! {
                 biased;
-                _ = revoke_rx.changed(), if !*revoke_rx.borrow() => Some(WsExitReason::Revoked),
-                _ = host_shutdown_rx.changed(), if !*host_shutdown_rx.borrow() => Some(WsExitReason::HostShutdown),
-                res_ovf = overflow_rx.changed(), if !*overflow_rx.borrow() => {
-                    if res_ovf.is_ok() && *overflow_rx.borrow() {
+                _ = wait_flag_true(revoke_rx, true) => Some(WsExitReason::Revoked),
+                _ = wait_flag_true(host_shutdown_rx, true) => Some(WsExitReason::HostShutdown),
+                ovf = wait_flag_true(overflow_rx, false) => {
+                    if ovf {
                         Some(WsExitReason::QueueOverflow)
                     } else {
                         Some(WsExitReason::ClientClosed)
@@ -1278,6 +1289,13 @@ pub async fn drive_ws_outbound<S: WsSink>(
             return exit_reason;
         }
     }
+}
+
+const MAX_WS_REPLAY_EVENTS: usize = 2000;
+
+enum ReplayPlan {
+    Snapshot { watermark_seq: u64, msg: String },
+    Events(Vec<(u64, String)>),
 }
 
 async fn run_ws_session(
@@ -1318,7 +1336,7 @@ async fn run_ws_session(
     state.register_ws_abort_handle(writer_handle.abort_handle());
     let mut writer_handle = Some(writer_handle);
 
-    let init_payload: Result<Vec<String>, ()> = state
+    let init_payload: Result<ReplayPlan, ()> = state
         .with_db(|db| {
             let floor: u64 = db
                 .query_row(
@@ -1330,13 +1348,14 @@ async fn run_ws_session(
                 .max(1) as u64;
             if floor > 1 && since.saturating_add(1) < floor {
                 let snap = HostState::build_snapshot_from_db(db)?;
+                let watermark_seq = snap.watermark_seq;
                 let msg = serde_json::json!({ "kind": "snapshot_required", "snapshot": snap }).to_string();
-                return Ok(vec![msg]);
+                return Ok(ReplayPlan::Snapshot { watermark_seq, msg });
             }
             let mut stmt = db
                 .prepare("SELECT seq, kind, role, text, approval_id, summary, decision, controller_device_id FROM events WHERE seq > ?1 ORDER BY seq ASC")
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            let evs: Vec<String> = stmt
+            let evs: Vec<(u64, String)> = stmt
                 .query_map(params![since as i64], |r| {
                     Ok(HostEvent {
                         seq: r.get::<_, i64>(0)? as u64,
@@ -1351,104 +1370,139 @@ async fn run_ws_session(
                 })
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                 .flatten()
-                .map(|ev| serde_json::to_string(&ev).unwrap())
+                .map(|ev| (ev.seq, serde_json::to_string(&ev).unwrap()))
                 .collect();
-            Ok(evs)
+            if evs.len() > MAX_WS_REPLAY_EVENTS {
+                let snap = HostState::build_snapshot_from_db(db)?;
+                let watermark_seq = snap.watermark_seq;
+                let msg = serde_json::json!({ "kind": "snapshot_required", "snapshot": snap }).to_string();
+                return Ok(ReplayPlan::Snapshot { watermark_seq, msg });
+            }
+            Ok(ReplayPlan::Events(evs))
         })
         .map_err(|_| ());
 
     let mut aborted_early = false;
-    if let Ok(backlog_msgs) = init_payload {
-        for msg in backlog_msgs {
-            if *revoke_rx.borrow() || *host_shutdown_rx.borrow() {
-                aborted_early = true;
-                break;
-            }
-            match out_tx.try_send(msg) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    state.ws_queue_overflow_drops.fetch_add(1, Ordering::Relaxed);
-                    let _ = overflow_tx.send(true);
-                    aborted_early = true;
-                    break;
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    aborted_early = true;
-                    break;
+    let mut last_sent_seq = since;
+    let replay_items: Vec<(u64, String)> = match init_payload {
+        Ok(ReplayPlan::Snapshot { watermark_seq, msg }) => vec![(watermark_seq, msg)],
+        Ok(ReplayPlan::Events(evs)) => evs,
+        Err(()) => {
+            aborted_early = true;
+            Vec::new()
+        }
+    };
+
+    if !aborted_early {
+        'replay_outer: for (seq, msg) in replay_items {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = wait_flag_true(&mut revoke_rx, true) => {
+                        aborted_early = true;
+                        break 'replay_outer;
+                    }
+                    _ = wait_flag_true(&mut host_shutdown_rx, true) => {
+                        aborted_early = true;
+                        break 'replay_outer;
+                    }
+                    _ = writer_handle.as_mut().unwrap() => {
+                        writer_handle = None;
+                        aborted_early = true;
+                        break 'replay_outer;
+                    }
+                    incoming = ws_rx.next() => {
+                        match incoming {
+                            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
+                                aborted_early = true;
+                                break 'replay_outer;
+                            }
+                            Some(Ok(_)) => continue,
+                        }
+                    }
+                    res = out_tx.reserve() => {
+                        match res {
+                            Ok(permit) => {
+                                permit.send(msg);
+                                last_sent_seq = last_sent_seq.max(seq);
+                                break;
+                            }
+                            Err(_) => {
+                                aborted_early = true;
+                                break 'replay_outer;
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
     if !aborted_early {
-        let mut wh = writer_handle.take().unwrap();
         loop {
             if *revoke_rx.borrow() || *host_shutdown_rx.borrow() {
-                writer_handle = Some(wh);
                 break;
             }
             tokio::select! {
                 biased;
-                _ = revoke_rx.changed() => {
-                    writer_handle = Some(wh);
+                _ = wait_flag_true(&mut revoke_rx, true) => {
                     break;
                 }
-                _ = host_shutdown_rx.changed() => {
-                    writer_handle = Some(wh);
+                _ = wait_flag_true(&mut host_shutdown_rx, true) => {
                     break;
                 }
-                _ = &mut wh => {
-                    // Writer already exited (cleanly or on stalled write timeout)
+                _ = writer_handle.as_mut().unwrap() => {
+                    writer_handle = None;
                     break;
                 }
                 ev_res = bcast_rx.recv() => {
                     match ev_res {
                         Ok(ev) => {
+                            if ev.seq > 0 && ev.seq <= last_sent_seq {
+                                continue;
+                            }
                             let txt = serde_json::to_string(&ev).unwrap();
                             match out_tx.try_send(txt) {
                                 Ok(()) => {}
                                 Err(mpsc::error::TrySendError::Full(_)) => {
                                     state.ws_queue_overflow_drops.fetch_add(1, Ordering::Relaxed);
                                     let _ = overflow_tx.send(true);
-                                    writer_handle = Some(wh);
                                     break;
                                 }
                                 Err(mpsc::error::TrySendError::Closed(_)) => {
-                                    writer_handle = Some(wh);
                                     break;
                                 }
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => {
                             bcast_rx = state.events_tx.subscribe();
-                            let snap_msg = state.with_db(|db| {
+                            let snap_res = state.with_db(|db| {
                                 let snap = HostState::build_snapshot_from_db(db)?;
-                                Ok(serde_json::json!({ "kind": "snapshot_required", "snapshot": snap }).to_string())
+                                let wm = snap.watermark_seq;
+                                let msg = serde_json::json!({ "kind": "snapshot_required", "snapshot": snap }).to_string();
+                                Ok((wm, msg))
                             });
-                            match snap_msg {
-                                Ok(msg) => {
+                            match snap_res {
+                                Ok((wm, msg)) => {
+                                    last_sent_seq = last_sent_seq.max(wm);
                                     match out_tx.try_send(msg) {
                                         Ok(()) => {}
                                         Err(mpsc::error::TrySendError::Full(_)) => {
                                             state.ws_queue_overflow_drops.fetch_add(1, Ordering::Relaxed);
                                             let _ = overflow_tx.send(true);
-                                            writer_handle = Some(wh);
                                             break;
                                         }
                                         Err(mpsc::error::TrySendError::Closed(_)) => {
-                                            writer_handle = Some(wh);
                                             break;
                                         }
                                     }
                                 }
                                 Err(_) => {
-                                    writer_handle = Some(wh);
                                     break;
                                 }
                             }
                         }
                         Err(broadcast::error::RecvError::Closed) => {
-                            writer_handle = Some(wh);
                             break;
                         }
                     }
@@ -1456,7 +1510,6 @@ async fn run_ws_session(
                 incoming = ws_rx.next() => {
                     match incoming {
                         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
-                            writer_handle = Some(wh);
                             break;
                         }
                         Some(Ok(_)) => {}

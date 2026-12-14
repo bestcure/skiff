@@ -1039,6 +1039,63 @@ async fn test_ws_slow_sink_bounded_queue_and_cancellation() {
         .unwrap();
     assert_eq!(reason3, WsExitReason::QueueOverflow);
     assert!(close_called3.load(Ordering::SeqCst));
+
+    // 5. CDX-W4R4-001: Signal flips true BETWEEN out_rx dequeue and inner select! polling send_text
+    struct PrePollRevokeSink {
+        fire_before_poll: Option<watch::Sender<bool>>,
+        send_polled: Arc<AtomicBool>,
+        close_called: Arc<AtomicBool>,
+    }
+    impl WsSink for PrePollRevokeSink {
+        fn send_text<'a>(
+            &'a mut self,
+            _msg: String,
+        ) -> Pin<Box<dyn Future<Output = Result<(), ()>> + Send + 'a>> {
+            if let Some(tx) = self.fire_before_poll.take() {
+                let _ = tx.send(true);
+            }
+            let send_polled = Arc::clone(&self.send_polled);
+            Box::pin(async move {
+                send_polled.store(true, Ordering::SeqCst);
+                std::future::pending::<Result<(), ()>>().await
+            })
+        }
+        fn send_close<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            Box::pin(async move {
+                self.close_called.store(true, Ordering::SeqCst);
+            })
+        }
+    }
+
+    let (revoke_tx4, mut revoke_rx4) = watch::channel(false);
+    let (_shutdown_tx4, mut shutdown_rx4) = watch::channel(false);
+    let (_overflow_tx4, mut overflow_rx4) = watch::channel(false);
+    let (out_tx4, mut out_rx4) = mpsc::channel::<String>(WS_OUTBOUND_QUEUE_CAP);
+    let send_polled4 = Arc::new(AtomicBool::new(false));
+    let close_called4 = Arc::new(AtomicBool::new(false));
+    let mut sink4 = PrePollRevokeSink {
+        fire_before_poll: Some(revoke_tx4),
+        send_polled: Arc::clone(&send_polled4),
+        close_called: Arc::clone(&close_called4),
+    };
+    out_tx4.try_send("pre-poll-race".into()).unwrap();
+    let reason4 = tokio::time::timeout(
+        Duration::from_millis(250),
+        drive_ws_outbound(
+            &mut sink4,
+            &mut out_rx4,
+            &mut revoke_rx4,
+            &mut shutdown_rx4,
+            &mut overflow_rx4,
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+        ),
+    )
+    .await
+    .expect("CDX-W4R4-001 pre-poll revocation must cancel without waiting write_timeout");
+    assert_eq!(reason4, WsExitReason::Revoked);
+    assert!(close_called4.load(Ordering::SeqCst));
+    assert!(!send_polled4.load(Ordering::SeqCst), "send_fut must not even run once cancelled pre-poll");
 }
 
 #[tokio::test]
@@ -1197,6 +1254,10 @@ async fn test_real_wss_socket_backpressure_isolates_healthy_client() {
     assert_eq!(st_stalled_401, StatusCode::UNAUTHORIZED);
 
     let overflow_drops = host.state.ws_queue_overflow_drops.load(Ordering::Relaxed);
+    assert!(
+        overflow_drops >= 1,
+        "CDX-W4R4-005: real stalled WSS peer must hit bounded queue overflow cleanly (got {overflow_drops})"
+    );
     println!(
         "SP14_BACKPRESSURE_PROBE={}",
         serde_json::json!({
@@ -1207,10 +1268,137 @@ async fn test_real_wss_socket_backpressure_isolates_healthy_client() {
     );
 
     let _ = ws_healthy.close(None).await;
-    drop(ws_stalled);
     tokio::time::timeout(Duration::from_millis(1500), host.shutdown())
         .await
-        .expect("host shutdown with stalled peer exceeded 1.5s deadline");
+        .expect("host shutdown with stalled peer kept open exceeded 1.5s deadline");
+    drop(ws_stalled);
+    drop(host);
+    let dir_path = dir_guard.path().clone();
+    drop(dir_guard);
+    assert!(!dir_path.exists(), "temp folder {} must be deleted cleanly", dir_path.display());
+}
+
+#[tokio::test]
+async fn test_ws_historical_backlog_260_replay_and_live_continuity() {
+    // CDX-W4R4-002 / CLD-W4R4-001:
+    // Reconnect at since=0 with 260 retained DB events (> 4x WS_OUTBOUND_QUEUE_CAP=64)
+    // plus 10 concurrent live events -> all 270 events arrive in strictly contiguous seq order,
+    // zero duplicates, zero gaps, and ws_queue_overflow_drops == 0.
+    let dir_guard = TempDirGuard::new("wss-backlog-260");
+    let mut host = RunningSp14Host::start(
+        RemoteBindPolicy::LocalLoopbackOnly,
+        false,
+        0,
+        dir_guard.path(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    let addr = host.addr;
+    let fp = host.cert_fingerprint_sha256.clone();
+
+    let code = host.state.create_pairing_code(60_000).unwrap();
+    let (_, b_pair) = https_req(
+        addr,
+        &fp,
+        Method::POST,
+        "/api/pair/complete",
+        None,
+        None,
+        serde_json::to_vec(&PairingCompleteRequest {
+            pairing_code: code,
+            device_name: "backlog-client".into(),
+        })
+        .unwrap(),
+    )
+    .await;
+    let dev: PairingCompleteResponse = serde_json::from_slice(&b_pair).unwrap();
+
+    // 130 send_message commands -> 260 persistent DB events (seq 1..=260)
+    for i in 1..=130u32 {
+        let (st, _) = https_req(
+            addr,
+            &fp,
+            Method::POST,
+            "/api/commands",
+            Some(&dev.token),
+            None,
+            serde_json::to_vec(&CommandRequest {
+                command_id: format!("cmd-hist-{i}"),
+                kind: "send_message".into(),
+                payload: format!("hist-{i}"),
+            })
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    let mut ws = connect_pinned_wss(addr, &fp, &dev.token, 0).await;
+
+    // Emit 5 more live commands (10 events: seq 261..=270) concurrently while backlog streams
+    let tok_live = dev.token.clone();
+    let fp_live = fp.clone();
+    let live_sender = tokio::spawn(async move {
+        for j in 1..=5u32 {
+            let (st, _) = https_req(
+                addr,
+                &fp_live,
+                Method::POST,
+                "/api/commands",
+                Some(&tok_live),
+                None,
+                serde_json::to_vec(&CommandRequest {
+                    command_id: format!("cmd-live-{j}"),
+                    kind: "send_message".into(),
+                    payload: format!("live-{j}"),
+                })
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+        }
+    });
+
+    let mut seqs = Vec::with_capacity(270);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while seqs.len() < 270 {
+            match ws.next().await {
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt))) => {
+                    let ev: HostEvent = serde_json::from_str(&txt)
+                        .expect("expected HostEvent during 260+10 backlog+live replay");
+                    seqs.push(ev.seq);
+                }
+                other => panic!("unexpected WS item during 260-event replay: {:?}", other),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for all 270 replay+live events");
+    live_sender.await.unwrap();
+
+    let expected: Vec<u64> = (1..=270).collect();
+    assert_eq!(seqs, expected, "all 270 events must arrive in exact contiguous seq order 1..=270");
+    assert_eq!(
+        host.state.ws_queue_overflow_drops.load(Ordering::Relaxed),
+        0,
+        "healthy 260-event backlog replay must never spuriously trigger QueueOverflow"
+    );
+
+    println!(
+        "SP14_BACKLOG_REPLAY_260={}",
+        serde_json::json!({
+            "delivered_events": seqs.len(),
+            "first_seq": seqs.first().copied(),
+            "last_seq": seqs.last().copied(),
+            "overflow_drops": host.state.ws_queue_overflow_drops.load(Ordering::Relaxed)
+        })
+    );
+
+    let _ = ws.close(None).await;
+    tokio::time::timeout(Duration::from_millis(1500), host.shutdown())
+        .await
+        .expect("host shutdown after 260 replay exceeded 1.5s");
     drop(host);
     let dir_path = dir_guard.path().clone();
     drop(dir_guard);

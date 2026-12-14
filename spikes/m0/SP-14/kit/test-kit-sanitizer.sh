@@ -57,7 +57,42 @@ bash "$RUN_SCRIPT" --prereqs-only >"$TMP_TEST_DIR/run.stdout"
 test -s "$OUT_DIR/00-prereqs.txt"
 test -s "$OUT_DIR/00-summary.json"
 grep -q 'arch=' "$OUT_DIR/00-prereqs.txt"
-python3 -c 'import json, sys; d=json.load(open(sys.argv[1], encoding="utf-8")); assert d["prereqs_collected"] and d["arch"]' "$OUT_DIR/00-summary.json"
+python3 -c '
+import json, sys
+raw = open(sys.argv[1], encoding="utf-8").read()
+expected = [line.split("=", 1)[1].strip() for line in raw.splitlines() if line.startswith("MISSING_TOOL=")]
+d = json.load(open(sys.argv[2], encoding="utf-8"))
+assert d["prereqs_collected"] and d["arch"]
+assert d["missing_tools"] == expected, (d.get("missing_tools"), expected)
+' "$OUT_DIR/00-prereqs.txt" "$OUT_DIR/00-summary.json"
+
+echo "4b. Testing missing_tools population with restricted PATH lacking cargo/tailscale/xcode-select..."
+OUT_RESTRICTED="$TMP_TEST_DIR/kit-restricted"
+PY_SHIM_DIR="$TMP_TEST_DIR/pyshim"
+mkdir -p "$OUT_RESTRICTED" "$PY_SHIM_DIR"
+PY_EXE="$(python3 -c 'import sys; print(sys.executable)')"
+if command -v cygpath >/dev/null 2>&1; then
+  PY_EXE="$(cygpath -u "$PY_EXE")"
+fi
+cat > "$PY_SHIM_DIR/python3" <<SHIM
+#!/usr/bin/env bash
+exec "$PY_EXE" "\$@"
+SHIM
+chmod +x "$PY_SHIM_DIR/python3"
+PY_SHIM_POSIX="$PY_SHIM_DIR"
+if command -v cygpath >/dev/null 2>&1; then
+  PY_SHIM_POSIX="$(cygpath -u "$PY_SHIM_DIR")"
+fi
+OUT_DIR="$OUT_RESTRICTED" PATH="$PY_SHIM_POSIX:/usr/bin:/bin" bash "$RUN_SCRIPT" --prereqs-only >"$TMP_TEST_DIR/run_restricted.stdout"
+test -s "$OUT_RESTRICTED/00-summary.json"
+python3 -c '
+import json, sys
+raw = open(sys.argv[1], encoding="utf-8").read()
+expected = [line.split("=", 1)[1].strip() for line in raw.splitlines() if line.startswith("MISSING_TOOL=")]
+d = json.load(open(sys.argv[2], encoding="utf-8"))
+assert len(expected) >= 1, "expected at least one missing tool in restricted PATH check"
+assert d["missing_tools"] == expected, (d.get("missing_tools"), expected)
+' "$OUT_RESTRICTED/00-prereqs.txt" "$OUT_RESTRICTED/00-summary.json"
 
 echo "5. Testing failing command preserves non-zero exit code (42) and still captures UTF-8 log..."
 cat > "$TMP_TEST_DIR/run_fail_probe.sh" <<'EOF'
