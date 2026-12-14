@@ -1,0 +1,30 @@
+   Compiling sp06-remote-protocol v0.1.0 (<REPO_ROOT>\spikes\m0\SP-06)
+    Finished `release` profile [optimized] target(s) in 17.41s
+     Running unittests src\lib.rs (.orchestration\worktrees\wave3\spikes\m0\SP-06\target\release\build\sp06-remote-protocol/1e2df615ac13420f\out\sp06_remote_protocol-1e2df615ac13420f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\sp06_test_host.rs (.orchestration\worktrees\wave3\spikes\m0\SP-06\target\release\build\sp06-remote-protocol/3e8cf6cf51fd589f\out\sp06_test_host-3e8cf6cf51fd589f.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\remote_protocol_tests.rs (.orchestration\worktrees\wave3\spikes\m0\SP-06\target\release\build\sp06-remote-protocol/b038d9d1b718cdf2\out\remote_protocol_tests-b038d9d1b718cdf2.exe)
+
+running 3 tests
+test bind_policy_and_tailnet_auth_isolation ... ok
+test one_time_pairing_expiry_replay_rbac_and_revocation_e2e_19 ... ok
+SP06_METRICS_JSON={"backpressure_snapshot_fallback":true,"revocation_ws_close_verified":true,"side_effect_dedup_count":1,"tls_cmd_rtt_ms":2.559}
+test deduplication_cursor_snapshot_lease_artifacts_and_backpressure ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+
+   Doc-tests sp06_remote_protocol
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
