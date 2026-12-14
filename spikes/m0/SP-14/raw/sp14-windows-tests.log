@@ -1,25 +1,28 @@
    Compiling sp14-cross-device v0.1.0 (<REPO_ROOT>\spikes\m0\SP-14)
-    Finished `release` profile [optimized] target(s) in 6.48s
-     Running unittests src\lib.rs (spikes\m0\SP-14\target\release\build\sp14-cross-device/51680dbc6843caa7\out\sp14_cross_device-51680dbc6843caa7.exe)
+    Finished `release` profile [optimized] target(s) in 9.47s
+     Running unittests src\lib.rs (<TEMP>\skiff-w4r4-cargo-target\release\build\sp14-cross-device/51680dbc6843caa7\out\sp14_cross_device-51680dbc6843caa7.exe)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running unittests src\bin\sp14_host.rs (spikes\m0\SP-14\target\release\build\sp14-cross-device/ff4a3b38f426e24a\out\sp14_host-ff4a3b38f426e24a.exe)
+     Running unittests src\bin\sp14_host.rs (<TEMP>\skiff-w4r4-cargo-target\release\build\sp14-cross-device/ff4a3b38f426e24a\out\sp14_host-ff4a3b38f426e24a.exe)
 
 running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
-     Running tests\cross_device_tests.rs (spikes\m0\SP-14\target\release\build\sp14-cross-device/faff017413705209\out\cross_device_tests-faff017413705209.exe)
+     Running tests\cross_device_tests.rs (<TEMP>\skiff-w4r4-cargo-target\release\build\sp14-cross-device/faff017413705209\out\cross_device_tests-faff017413705209.exe)
 
-running 2 tests
+running 4 tests
 test remote_bind_policy_guards_public_and_wildcard_exposure ... ok
-SP14_WINDOWS_METRICS={"ade_proc_us":24,"approval_sync_ok":true,"artifact_sha256_cross_client_ok":true,"cursor_snapshot_fallback_ok":true,"device_revocation_immediate_ok":true,"host_restart_persistence_ok":true,"keepalive_rtt_ms":0.129,"pairing_and_reuse_401_ok":true,"pty_controller_lease_enforced_ok":true,"wss_streaming_and_dedup_ok":true}
+test test_ws_slow_sink_bounded_queue_and_cancellation ... ok
+SP14_BACKPRESSURE_PROBE={"healthy_msgs_received":257,"stalled_revoke_ms":7,"ws_queue_overflow_drops":1}
+test test_real_wss_socket_backpressure_isolates_healthy_client ... ok
+SP14_WINDOWS_METRICS={"ade_proc_us":23,"approval_sync_ok":true,"artifact_sha256_cross_client_ok":true,"cursor_snapshot_fallback_ok":true,"device_revocation_immediate_ok":true,"host_restart_persistence_ok":true,"keepalive_rtt_ms":0.132,"pairing_and_reuse_401_ok":true,"pty_controller_lease_enforced_ok":true,"wss_streaming_and_dedup_ok":true}
 test cross_device_integration_end_to_end_windows_harness ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
 
    Doc-tests sp14_cross_device
 

@@ -11,8 +11,8 @@
 ## 1. TLS Trust & Pairing Setup (~5 min)
 1. Start Windows Host via `start-windows-host.ps1 -BindIp <WINDOWS_TAILNET_OR_LAN_IP> -Port 8443`.
 2. Ensure iPhone is connected to the **same Tailnet / LAN** (Public Internet Funnel remains **OFF**).
-3. In iPhone Safari, visit `https://<WINDOWS_TAILNET_OR_LAN_IP>:8443`:
-   - If using Safari's temporary proceed option vs disposable profile trust: verify HTTPS loads cleanly (`window.isSecureContext === true`) so `Service Worker` & PWA install work.
+3. **Temporary Certificate Trust Setup (User Approval Required)**:
+   - Either visit `https://<WINDOWS_TAILNET_OR_LAN_IP>:8443` in Safari and accept the temporary certificate prompt (verify `window.isSecureContext === true` for PWA/Service Worker), OR install the disposable cert (`sp14-disposable-cert.der`) via AirDrop -> `Settings -> General -> VPN & Device Management` -> **Install** -> `Settings -> General -> About -> Certificate Trust Settings` -> enable full trust.
 4. Enter Device Name (`iPhone-Physical`) and **One-Time Pairing Code #3**, tap **Pair Device**.
    - Verify previously created MacBook messages load immediately (`Host-Authoritative Conversation`).
 

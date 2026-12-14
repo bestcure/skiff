@@ -5,9 +5,24 @@ set -euo pipefail
 # Collects sanitized macOS spike results + pinned SP-14 live cross-device probe.
 # Outputs stay OUTSIDE the repository by default; NEVER hardcodes personal hosts/IPs.
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
-OUT_DIR="${OUT_DIR:-${TMPDIR:-/tmp}/skiff-wave4-macbook-results}"
-TEMP_STAGE="${TMPDIR:-/tmp}/skiff-wave4-run-$$"
+PREREQS_ONLY=0
+if [ "${1:-}" = "--prereqs-only" ]; then
+  PREREQS_ONLY=1
+fi
+
+to_host_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+KIT_DIR="$(to_host_path "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)")"
+REPO_ROOT="$(to_host_path "$(cd "$KIT_DIR/../../../.." && pwd)")"
+SANITIZER="$KIT_DIR/sanitize_log.py"
+OUT_DIR="$(to_host_path "${OUT_DIR:-${TMPDIR:-/tmp}/skiff-wave4-macbook-results}")"
+TEMP_STAGE="$(to_host_path "${TMPDIR:-/tmp}/skiff-wave4-run-$$")"
 HOST_URL="${SKIFF_HOST_URL:-}"
 PAIR_CODE="${SKIFF_PAIRING_CODE:-}"
 CERT_SHA256="${SKIFF_CERT_SHA256:-}"
@@ -16,6 +31,7 @@ USER_RAW="${USER:-macuser}"
 
 WT_W1=""
 WT_W2=""
+WT_W3=""
 
 cleanup() {
   if [ -n "$WT_W1" ] && [ -d "$WT_W1" ]; then
@@ -24,83 +40,124 @@ cleanup() {
   if [ -n "$WT_W2" ] && [ -d "$WT_W2" ]; then
     git -C "$REPO_ROOT" worktree remove --force "$WT_W2" >/dev/null 2>&1 || rm -rf "$WT_W2"
   fi
+  if [ -n "$WT_W3" ] && [ -d "$WT_W3" ]; then
+    git -C "$REPO_ROOT" worktree remove --force "$WT_W3" >/dev/null 2>&1 || rm -rf "$WT_W3"
+  fi
   rm -rf "$TEMP_STAGE"
 }
 trap cleanup EXIT
 
 mkdir -p "$OUT_DIR" "$TEMP_STAGE"
 
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "ERROR: python3 is required for standalone UTF-8 log sanitization and JSON reporting." >&2
+  exit 1
+fi
+if [ ! -f "$SANITIZER" ]; then
+  echo "ERROR: missing sanitizer script at $SANITIZER" >&2
+  exit 1
+fi
+
 sanitize_stream() {
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$HOME" "$REPO_ROOT" "$USER_RAW" "$HOST_NAME_RAW" <<'PY'
-import re, sys
+  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" python3 "$SANITIZER" \
+    --home "${HOME:-}" \
+    --repo-root "${REPO_ROOT:-}" \
+    --user "${USER_RAW:-}" \
+    --host "${HOST_NAME_RAW:-}" \
+    "$@"
+}
 
-home_dir, repo_root, user_name, host_name = sys.argv[1:5]
-data = sys.stdin.read()
+run_logged() {
+  local name="$1"
+  local wd="$2"
+  shift 2
+  echo "--- Running $name ---"
+  set +e
+  (cd "$wd" && "$@") >"$TEMP_STAGE/${name}.raw.log" 2>&1
+  local cmd_rc=$?
+  set -e
 
-# Ordered longest-first literal substitutions (`re.escape` avoids regex metacharacter issues)
-literal_pairs = [
-    (repo_root, "<REPO_ROOT>"),
-    (home_dir, "<MAC_USER_HOME>"),
-]
-for val, repl in sorted(literal_pairs, key=lambda x: len(x[0]), reverse=True):
-    if val:
-        data = re.sub(re.escape(val), repl, data)
-
-for val, repl in [(host_name, "<MAC_HOSTNAME>"), (user_name, "<MAC_USER>")]:
-    if val and len(val) >= 3:
-        data = re.sub(r"\b" + re.escape(val) + r"\b", repl, data)
-
-# Tailnet hostnames, IPv4 LAN/CGNAT (with word boundaries), and IPv6 ULA/Tailnet/link-local
-data = re.sub(r"\b[A-Za-z0-9.-]+\.ts\.net\b", "<TAILNET_HOST>", data)
-data = re.sub(r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b", "<TAILNET_IP>", data)
-data = re.sub(r"\b192\.168\.\d{1,3}\.\d{1,3}\b", "<LAN_IP>", data)
-data = re.sub(r"\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", "<LAN_IP>", data)
-data = re.sub(r"\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b", "<LAN_IP>", data)
-data = re.sub(r"(?i)\b(?:fd[0-9a-f]{2}|fe80):[0-9a-f:]{2,}\b", "<IPV6_PRIVATE>", data)
-data = re.sub(r"(?:/private)?/var/folders/[^\s\"']+|<MAC_USER_HOME>/Library/[^\s\"']+", "<MAC_TMP_PATH>", data)
-
-sys.stdout.write(data)
-PY
-  else
-    sed -E \
-      -e "s#$REPO_ROOT#<REPO_ROOT>#g" \
-      -e "s#$HOME#<MAC_USER_HOME>#g" \
-      -e 's#100\.[0-9]+\.[0-9]+\.[0-9]+#<TAILNET_IP>#g' \
-      -e 's#192\.168\.[0-9]+\.[0-9]+#<LAN_IP>#g' \
-      -e 's#172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]+\.[0-9]+#<LAN_IP>#g'
+  if ! sanitize_stream --fail-on-empty < "$TEMP_STAGE/${name}.raw.log" > "$OUT_DIR/${name}.log"; then
+    echo "ERROR: log collection failed or produced empty output for $name (cmd_rc=$cmd_rc)" >&2
+    echo "RESULT=$name LOG_COLLECTION_FAILED exit=$cmd_rc" >> "$OUT_DIR/02-matrix.txt"
+    return 1
   fi
+
+  if [ "$cmd_rc" -eq 0 ]; then
+    echo "RESULT=$name PASS" >> "$OUT_DIR/02-matrix.txt"
+  else
+    echo "RESULT=$name FAIL exit=$cmd_rc" >> "$OUT_DIR/02-matrix.txt"
+  fi
+  return "$cmd_rc"
 }
 
 echo "=== 1. Prerequisite & Tool Version Check (Read-Only) ==="
+RAW_ARCH="$(uname -m 2>/dev/null || echo unknown)"
+case "$RAW_ARCH" in
+  arm64|aarch64) ARCH_CLASS="Apple Silicon ($RAW_ARCH)" ;;
+  x86_64|amd64) ARCH_CLASS="Intel ($RAW_ARCH)" ;;
+  *) ARCH_CLASS="Other ($RAW_ARCH)" ;;
+esac
+
+MISSING_TOOLS=()
 {
   echo "timestamp_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "sw_vers=$(sw_vers -productVersion 2>/dev/null || echo unknown)"
-  echo "arch=$(uname -m)"
-  for tool in xcode-select rustc cargo node pnpm git tailscale; do
+  echo "sw_vers=$(sw_vers -productVersion 2>/dev/null || echo non-macos)"
+  echo "arch=$RAW_ARCH"
+  echo "arch_class=$ARCH_CLASS"
+  for tool in xcode-select rustc cargo node pnpm python3 git tailscale; do
     if command -v "$tool" >/dev/null 2>&1; then
       case "$tool" in
         rustc|cargo) echo "$tool=$($tool --version)" ;;
         node) echo "node=$($tool --version)" ;;
         pnpm) echo "pnpm=$($tool --version)" ;;
+        python3) echo "python3=$($tool --version 2>&1)" ;;
         git) echo "git=$($tool --version)" ;;
         xcode-select) echo "xcode_select=$($tool -p 2>/dev/null || echo installed)" ;;
         tailscale) echo "tailscale=installed" ;;
       esac
     else
       echo "MISSING_TOOL=$tool"
+      MISSING_TOOLS+=("$tool")
     fi
   done
-} | sanitize_stream | tee "$OUT_DIR/00-prereqs.txt"
+} | sanitize_stream --fail-on-empty > "$OUT_DIR/00-prereqs.txt"
+cat "$OUT_DIR/00-prereqs.txt"
+
+python3 - "$OUT_DIR/00-summary.json" "$RAW_ARCH" "$ARCH_CLASS" "${MISSING_TOOLS[*]:-}" <<'PY'
+import json, sys
+out_path, arch, arch_class, missing_str = sys.argv[1:5]
+data = {
+    "prereqs_collected": True,
+    "arch": arch,
+    "arch_class": arch_class,
+    "missing_tools": [x for x in missing_str.split(" ") if x],
+}
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+PY
+
+if [ "$PREREQS_ONLY" -eq 1 ]; then
+  echo "=== Prereqs-only mode complete: $OUT_DIR ==="
+  exit 0
+fi
+
+if [ "$(uname -s 2>/dev/null || echo unknown)" = "Darwin" ]; then
+  for req in rustc cargo node pnpm git; do
+    if ! command -v "$req" >/dev/null 2>&1; then
+      echo "MISSING REQUIRED TOOL: $req (install without overwriting already-present tools; see MACBOOK_RUNBOOK.md)" >&2
+    fi
+  done
+fi
 
 echo "=== 2. Read-Only Tailscale Topology Check (Redacted) ==="
 if command -v tailscale >/dev/null 2>&1; then
   tailscale status --json > "$TEMP_STAGE/ts-raw.json" 2>/dev/null || true
-  if [ -s "$TEMP_STAGE/ts-raw.json" ] && command -v python3 >/dev/null 2>&1; then
+  if [ -s "$TEMP_STAGE/ts-raw.json" ]; then
     python3 - "$TEMP_STAGE/ts-raw.json" > "$OUT_DIR/01-tailscale-mode.json" <<'PY'
 import json, sys
 try:
-    d = json.load(open(sys.argv[1]))
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
     peers = d.get("Peer", {}) or {}
     summary = []
     for idx, p in enumerate(peers.values(), 1):
@@ -118,7 +175,6 @@ PY
   fi
 fi
 
-# Resolve Wave 1 & Wave 2 spike trees via temporary detached worktrees (`CLD-W4-003`)
 resolve_branch_tree() {
   local branch="$1"
   local dest="$2"
@@ -136,61 +192,71 @@ resolve_branch_tree() {
 
 WT_W1="$(resolve_branch_tree "spike/m0-wave1" "$TEMP_STAGE/wt-wave1")"
 WT_W2="$(resolve_branch_tree "spike/m0-wave2" "$TEMP_STAGE/wt-wave2")"
+WT_W3="$(resolve_branch_tree "spike/m0-wave3" "$TEMP_STAGE/wt-wave3")"
 
-run_logged() {
+: > "$OUT_DIR/02-matrix.txt"
+STEP_FAILS=0
+
+run_spike_step() {
   local name="$1"
   local wd="$2"
   shift 2
-  echo "--- Running $name ---"
-  if (cd "$wd" && "$@" >"$TEMP_STAGE/${name}.raw.log" 2>&1); then
-    echo "RESULT=$name PASS" >> "$OUT_DIR/02-matrix.txt"
-  else
-    echo "RESULT=$name FAIL" >> "$OUT_DIR/02-matrix.txt"
+  if ! run_logged "$name" "$wd" "$@"; then
+    STEP_FAILS=$((STEP_FAILS + 1))
   fi
-  sanitize_stream < "$TEMP_STAGE/${name}.raw.log" > "$OUT_DIR/${name}.log"
 }
 
-: > "$OUT_DIR/02-matrix.txt"
 echo "=== 3. Sequential macOS Spike Tests ==="
-
 if [ -n "$WT_W1" ] && [ -f "$WT_W1/spikes/m0/SP-01/Cargo.toml" ]; then
-  run_logged "sp01-posix" "$WT_W1" cargo test --release --manifest-path "spikes/m0/SP-01/Cargo.toml"
+  run_spike_step "sp01-posix" "$WT_W1" cargo test --release --manifest-path "spikes/m0/SP-01/Cargo.toml"
 else
   echo "RESULT=sp01-posix SKIPPED (MISSING_BRANCH_WORKTREE: spike/m0-wave1)" >> "$OUT_DIR/02-matrix.txt"
 fi
 
 if [ -n "$WT_W1" ] && [ -f "$WT_W1/spikes/m0/SP-02/src-tauri/Cargo.toml" ]; then
-  run_logged "sp02-tauri-build" "$WT_W1" bash -c 'pnpm --dir spikes/m0/SP-02 install --frozen-lockfile && pnpm --dir spikes/m0/SP-02 build && cargo build --release --locked --features custom-protocol --manifest-path spikes/m0/SP-02/src-tauri/Cargo.toml'
+  run_spike_step "sp02-tauri-build" "$WT_W1" bash -c 'pnpm --dir spikes/m0/SP-02 install --frozen-lockfile && pnpm --dir spikes/m0/SP-02 build && cargo build --release --locked --features custom-protocol --manifest-path spikes/m0/SP-02/src-tauri/Cargo.toml'
 else
   echo "RESULT=sp02-tauri-build SKIPPED (MISSING_BRANCH_WORKTREE: spike/m0-wave1)" >> "$OUT_DIR/02-matrix.txt"
 fi
 
 if [ -n "$WT_W2" ] && [ -f "$WT_W2/spikes/m0/SP-04/pty-host/Cargo.toml" ]; then
-  run_logged "sp04-pty-posix" "$WT_W2" cargo test --release --manifest-path "spikes/m0/SP-04/pty-host/Cargo.toml"
+  run_spike_step "sp04-pty-posix" "$WT_W2" cargo test --release --manifest-path "spikes/m0/SP-04/pty-host/Cargo.toml"
 else
   echo "RESULT=sp04-pty-posix SKIPPED (MISSING_BRANCH_WORKTREE: spike/m0-wave2)" >> "$OUT_DIR/02-matrix.txt"
 fi
 
 if [ -n "$WT_W1" ] && [ -f "$WT_W1/spikes/m0/SP-05/Cargo.toml" ]; then
-  run_logged "sp05-sqlite-posix" "$WT_W1" cargo test --release --manifest-path "spikes/m0/SP-05/Cargo.toml"
+  run_spike_step "sp05-sqlite-posix" "$WT_W1" cargo test --release --manifest-path "spikes/m0/SP-05/Cargo.toml"
 else
   echo "RESULT=sp05-sqlite-posix SKIPPED (MISSING_BRANCH_WORKTREE: spike/m0-wave1)" >> "$OUT_DIR/02-matrix.txt"
 fi
 
 if [ -n "$WT_W2" ] && [ -f "$WT_W2/spikes/m0/SP-08/Cargo.toml" ]; then
-  run_logged "sp08-security-posix" "$WT_W2" cargo test --release --manifest-path "spikes/m0/SP-08/Cargo.toml"
+  run_spike_step "sp08-security-posix" "$WT_W2" cargo test --release --manifest-path "spikes/m0/SP-08/Cargo.toml"
 else
   echo "RESULT=sp08-security-posix SKIPPED (MISSING_BRANCH_WORKTREE: spike/m0-wave2)" >> "$OUT_DIR/02-matrix.txt"
 fi
 
 if [ -n "$WT_W2" ] && [ -f "$WT_W2/spikes/m0/SP-09/src-tauri/Cargo.toml" ]; then
-  run_logged "sp09-webview-build" "$WT_W2" bash -c 'pnpm --dir spikes/m0/SP-09 install --frozen-lockfile && pnpm --dir spikes/m0/SP-09 build && cargo build --release --features custom-protocol --manifest-path spikes/m0/SP-09/src-tauri/Cargo.toml'
+  run_spike_step "sp09-webview-build" "$WT_W2" bash -c 'pnpm --dir spikes/m0/SP-09 install --frozen-lockfile && pnpm --dir spikes/m0/SP-09 build && cargo build --release --features custom-protocol --manifest-path spikes/m0/SP-09/src-tauri/Cargo.toml'
 else
   echo "RESULT=sp09-webview-build SKIPPED (MISSING_BRANCH_WORKTREE: spike/m0-wave2)" >> "$OUT_DIR/02-matrix.txt"
 fi
 
-run_logged "sp12-perf-bench" "$REPO_ROOT" cargo run --release --manifest-path "spikes/m0/SP-12/Cargo.toml" -- --soak-secs 10
-echo "RESULT=sp13-recovery-posix SKIPPED (BLOCKED: SP-13 REWORK_REQUIRED — CLD-W3R4-001 & CLD-W3R4-002 macOS __errno_location)" | tee -a "$OUT_DIR/02-matrix.txt"
+if [ -n "$WT_W3" ] && [ -f "$WT_W3/spikes/m0/SP-12/Cargo.toml" ]; then
+  run_spike_step "sp12-perf-bench" "$WT_W3" cargo run --release --manifest-path "spikes/m0/SP-12/Cargo.toml" -- --soak-secs 10
+elif [ -f "$REPO_ROOT/spikes/m0/SP-12/Cargo.toml" ]; then
+  run_spike_step "sp12-perf-bench" "$REPO_ROOT" cargo run --release --manifest-path "spikes/m0/SP-12/Cargo.toml" -- --soak-secs 10
+else
+  echo "RESULT=sp12-perf-bench SKIPPED (MISSING_BRANCH_WORKTREE: spike/m0-wave3)" >> "$OUT_DIR/02-matrix.txt"
+fi
+
+if [ -n "$WT_W3" ] && [ -f "$WT_W3/spikes/m0/SP-13/Cargo.toml" ]; then
+  echo "NOTE=sp13-recovery-posix is an independent POSIX compile/test probe only (SP-13 gate=REWORK_REQUIRED on Windows R5; do not wire into SP-14 runtime integration)" >> "$OUT_DIR/02-matrix.txt"
+  run_spike_step "sp13-recovery-posix" "$WT_W3" cargo test --release --manifest-path "spikes/m0/SP-13/Cargo.toml" -- --nocapture
+else
+  echo "RESULT=sp13-recovery-posix SKIPPED (MISSING_BRANCH_WORKTREE: spike/m0-wave3)" >> "$OUT_DIR/02-matrix.txt"
+fi
 
 echo "=== 4. Optional Live SP-14 Client Probe Against Windows Host (Single Pinned HTTPS Keep-Alive Socket) ==="
 if [ -n "$HOST_URL" ] && [ -n "$PAIR_CODE" ] && [ -n "$CERT_SHA256" ]; then
@@ -202,9 +268,7 @@ parsed = urllib.parse.urlparse(host_url)
 host, port = parsed.hostname, parsed.port or 443
 
 class PinnedHTTPSConnection(http.client.HTTPSConnection):
-    """Custom HTTPSConnection verifying SP-14 leaf certificate SHA-256 inside connect() before ANY bytes transmit."""
     def __init__(self, host, port, expected_pin):
-        # TLS transport encrypted without WebPKI CA check; authenticity enforced by SHA-256 pin check right below
         ctx = ssl._create_unverified_context()
         super().__init__(host, port=port, context=ctx, timeout=10)
         self._expected_pin = expected_pin
@@ -227,7 +291,6 @@ if r_pair.status != 200:
     raise SystemExit(f"Pairing failed HTTP {r_pair.status}")
 tok = pair["token"]
 
-# Measure warm Keep-Alive HTTP RTT (excludes TLS handshake) vs ADE host processing microseconds
 conn.request("GET", "/api/latency", headers={"authorization": f"Bearer {tok}"})
 _ = conn.getresponse().read()
 
@@ -259,4 +322,7 @@ else
   echo "SKIPPED_LIVE_HOST (pass SKIFF_HOST_URL=https://<IP>:8443 SKIFF_PAIRING_CODE=<code> SKIFF_CERT_SHA256=<pin>)" | tee "$OUT_DIR/03-sp14-cross-device.txt"
 fi
 
-echo "=== Done! Sanitized outputs stored outside repo in $OUT_DIR ==="
+echo "=== Done! Sanitized outputs stored outside repo in $OUT_DIR (failed_steps=$STEP_FAILS) ==="
+if [ "$STEP_FAILS" -gt 0 ]; then
+  exit 1
+fi

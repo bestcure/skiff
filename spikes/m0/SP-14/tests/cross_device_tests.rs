@@ -5,14 +5,20 @@ use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use sp14_cross_device::{
-    build_pinned_tls_connector, sha256_hex, ArtifactUploadResponse, CommandReceipt, CommandRequest,
-    EventsResponse, HostEvent, PairingCompleteRequest, PairingCompleteResponse, RemoteBindPolicy,
-    RunningSp14Host, TerminalInputRequest,
+    build_pinned_tls_connector, drive_ws_outbound, sha256_hex, ArtifactUploadResponse,
+    CommandReceipt, CommandRequest, EventsResponse, HostEvent, PairingCompleteRequest,
+    PairingCompleteResponse, RemoteBindPolicy, RunningSp14Host, TerminalInputRequest, WsExitReason,
+    WsSink, WS_OUTBOUND_QUEUE_CAP,
 };
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch, Notify};
 use tokio_tungstenite::{client_async_tls_with_config, Connector};
 
 struct TempDirGuard(PathBuf);
@@ -683,13 +689,27 @@ async fn cross_device_integration_end_to_end_windows_harness() {
     );
     assert!(ws_close_seen, "revoked device WSS stream must emit Close/EOF promptly");
 
-    // Verify controller lease cleared (`CLD-W4R2-003`) + phone gets 401
+    // Verify controller lease cleared (`CLD-W4R2-003` & `CLD-W4R3-004` latest lease_changed == None) + phone gets 401
     let (_, b_post_rev) = https_req(addr, &fp, Method::GET, "/api/events?since=0", Some(&mac.token), None, vec![]).await;
     let ev_post_rev: EventsResponse = serde_json::from_slice(&b_post_rev).unwrap();
     assert!(ev_post_rev.controller_device_id.is_none(), "revoking controller must clear lease");
+    let latest_lease_ev = ev_post_rev
+        .events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "lease_changed")
+        .expect("lease_changed event must exist after revocation");
+    assert!(
+        latest_lease_ev.controller_device_id.is_none(),
+        "revoking controller must emit lease_changed with controller_device_id=None, got {:?}",
+        latest_lease_ev.controller_device_id
+    );
     let (st_after_rev, _) = https_req(addr, &fp, Method::GET, "/api/events?since=0", Some(&phone.token), None, vec![]).await;
     assert_eq!(st_after_rev, StatusCode::UNAUTHORIZED);
-    let revocation_ok = ws_close_seen && ev_post_rev.controller_device_id.is_none() && st_after_rev == StatusCode::UNAUTHORIZED;
+    let revocation_ok = ws_close_seen
+        && ev_post_rev.controller_device_id.is_none()
+        && latest_lease_ev.controller_device_id.is_none()
+        && st_after_rev == StatusCode::UNAUTHORIZED;
 
     // 9. Cursor expiration -> since=0 AND since=2 emit snapshot_required + forced broadcast lag emits snapshot_required (`CDX-W4R2-004` & `005`)
     host.state.set_retained_floor_for_test(999).unwrap();
@@ -756,24 +776,28 @@ async fn cross_device_integration_end_to_end_windows_harness() {
 
     let old_port = addr.port();
     drop(lat_sender);
-    host.shutdown().await;
-    drop(host);
-
-    // Upgraded WebSocket deliberately left open MUST receive Close/EOF promptly from shutdown!
-    let ws_shutdown_closed = matches!(
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                match ws_open_during_shutdown.next().await {
-                    Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None => return true,
-                    Some(Ok(_)) => continue,
-                    Some(Err(e)) => panic!("unexpected WS error on host shutdown: {e}"),
-                }
+    // Single combined <1.5s deadline covering host.shutdown() + open WSS Close/EOF (`CDX-W4R3-003`)
+    let t_shut = Instant::now();
+    let ws_shutdown_closed = tokio::time::timeout(Duration::from_millis(1500), async {
+        host.shutdown().await;
+        drop(host);
+        loop {
+            match ws_open_during_shutdown.next().await {
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None => return true,
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => panic!("unexpected WS error on host shutdown: {e}"),
             }
-        })
-        .await,
-        Ok(true)
-    );
+        }
+    })
+    .await
+    .expect("combined host shutdown + open WS close/EOF exceeded 1.5s deadline");
     assert!(ws_shutdown_closed, "host.shutdown() must close open upgraded WebSocket connections cleanly");
+    let shutdown_elapsed = t_shut.elapsed();
+    assert!(
+        shutdown_elapsed < Duration::from_millis(1500),
+        "combined shutdown elapsed {:?} >= 1.5s",
+        shutdown_elapsed
+    );
 
     let mut host2 = RunningSp14Host::start(
         RemoteBindPolicy::LocalLoopbackOnly,
@@ -855,6 +879,339 @@ async fn cross_device_integration_end_to_end_windows_harness() {
     host2.shutdown().await;
     drop(host2);
     // Explicitly assert temp directory deletion succeeds (never swallow cleanup error, per `CDX-W4R2-005`)
+    let dir_path = dir_guard.path().clone();
+    drop(dir_guard);
+    assert!(!dir_path.exists(), "temp folder {} must be deleted cleanly", dir_path.display());
+}
+
+struct BlockingTestSink {
+    entered_send: Arc<Notify>,
+    release_send: Arc<Notify>,
+    close_called: Arc<AtomicBool>,
+}
+
+impl WsSink for BlockingTestSink {
+    fn send_text<'a>(
+        &'a mut self,
+        _msg: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ()>> + Send + 'a>> {
+        Box::pin(async move {
+            self.entered_send.notify_one();
+            self.release_send.notified().await;
+            Ok(())
+        })
+    }
+
+    fn send_close<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            self.close_called.store(true, Ordering::SeqCst);
+        })
+    }
+}
+
+#[tokio::test]
+async fn test_ws_slow_sink_bounded_queue_and_cancellation() {
+    // Controlled Slow-Sink deterministic proof (Notify-synchronized, zero sleeps):
+    // 1. Outbound channel saturates deterministically at WS_OUTBOUND_QUEUE_CAP (64)
+    // 2. Revocation cancels blocked send_text immediately (before 10s write timeout) & sends Close
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let close_called = Arc::new(AtomicBool::new(false));
+    let mut sink = BlockingTestSink {
+        entered_send: Arc::clone(&entered),
+        release_send: Arc::clone(&release),
+        close_called: Arc::clone(&close_called),
+    };
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(WS_OUTBOUND_QUEUE_CAP);
+    let (revoke_tx, mut revoke_rx) = watch::channel(false);
+    let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let (_overflow_tx, mut overflow_rx) = watch::channel(false);
+
+    let driver = tokio::spawn(async move {
+        drive_ws_outbound(
+            &mut sink,
+            &mut out_rx,
+            &mut revoke_rx,
+            &mut shutdown_rx,
+            &mut overflow_rx,
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+        )
+        .await
+    });
+
+    out_tx.try_send("in-flight-0".into()).unwrap();
+    entered.notified().await;
+
+    for i in 0..WS_OUTBOUND_QUEUE_CAP {
+        out_tx
+            .try_send(format!("queued-{i}"))
+            .expect("queue below cap must accept");
+    }
+    assert!(
+        matches!(
+            out_tx.try_send("overflow".into()),
+            Err(mpsc::error::TrySendError::Full(_))
+        ),
+        "queue MUST saturate deterministically at WS_OUTBOUND_QUEUE_CAP={WS_OUTBOUND_QUEUE_CAP}"
+    );
+
+    let t0 = Instant::now();
+    revoke_tx.send(true).unwrap();
+    let reason = tokio::time::timeout(Duration::from_millis(250), driver)
+        .await
+        .expect("revocation must cancel blocked send_text immediately without waiting write timeout")
+        .unwrap();
+    assert_eq!(reason, WsExitReason::Revoked);
+    assert!(close_called.load(Ordering::SeqCst));
+    assert!(t0.elapsed() < Duration::from_millis(250));
+
+    // 3. HostShutdown also cancels blocked send_text immediately & sends Close
+    let entered2 = Arc::new(Notify::new());
+    let release2 = Arc::new(Notify::new());
+    let close_called2 = Arc::new(AtomicBool::new(false));
+    let mut sink2 = BlockingTestSink {
+        entered_send: Arc::clone(&entered2),
+        release_send: Arc::clone(&release2),
+        close_called: Arc::clone(&close_called2),
+    };
+    let (out_tx2, mut out_rx2) = mpsc::channel::<String>(WS_OUTBOUND_QUEUE_CAP);
+    let (_revoke_tx2, mut revoke_rx2) = watch::channel(false);
+    let (shutdown_tx2, mut shutdown_rx2) = watch::channel(false);
+    let (_overflow_tx2, mut overflow_rx2) = watch::channel(false);
+
+    let driver2 = tokio::spawn(async move {
+        drive_ws_outbound(
+            &mut sink2,
+            &mut out_rx2,
+            &mut revoke_rx2,
+            &mut shutdown_rx2,
+            &mut overflow_rx2,
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+        )
+        .await
+    });
+
+    out_tx2.try_send("in-flight-shut".into()).unwrap();
+    entered2.notified().await;
+    shutdown_tx2.send(true).unwrap();
+    let reason2 = tokio::time::timeout(Duration::from_millis(250), driver2)
+        .await
+        .expect("host shutdown must cancel blocked send_text immediately")
+        .unwrap();
+    assert_eq!(reason2, WsExitReason::HostShutdown);
+    assert!(close_called2.load(Ordering::SeqCst));
+
+    // 4. QueueOverflow signal also cancels blocked send_text immediately & closes sink
+    let entered3 = Arc::new(Notify::new());
+    let release3 = Arc::new(Notify::new());
+    let close_called3 = Arc::new(AtomicBool::new(false));
+    let mut sink3 = BlockingTestSink {
+        entered_send: Arc::clone(&entered3),
+        release_send: Arc::clone(&release3),
+        close_called: Arc::clone(&close_called3),
+    };
+    let (out_tx3, mut out_rx3) = mpsc::channel::<String>(WS_OUTBOUND_QUEUE_CAP);
+    let (_revoke_tx3, mut revoke_rx3) = watch::channel(false);
+    let (_shutdown_tx3, mut shutdown_rx3) = watch::channel(false);
+    let (overflow_tx3, mut overflow_rx3) = watch::channel(false);
+
+    let driver3 = tokio::spawn(async move {
+        drive_ws_outbound(
+            &mut sink3,
+            &mut out_rx3,
+            &mut revoke_rx3,
+            &mut shutdown_rx3,
+            &mut overflow_rx3,
+            Duration::from_secs(10),
+            Duration::from_secs(1),
+        )
+        .await
+    });
+
+    out_tx3.try_send("in-flight-ovf".into()).unwrap();
+    entered3.notified().await;
+    overflow_tx3.send(true).unwrap();
+    let reason3 = tokio::time::timeout(Duration::from_millis(250), driver3)
+        .await
+        .expect("queue overflow must cancel blocked send_text immediately")
+        .unwrap();
+    assert_eq!(reason3, WsExitReason::QueueOverflow);
+    assert!(close_called3.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn test_real_wss_socket_backpressure_isolates_healthy_client() {
+    let dir_guard = TempDirGuard::new("wss-backpressure");
+    let mut host = RunningSp14Host::start(
+        RemoteBindPolicy::LocalLoopbackOnly,
+        false,
+        0,
+        dir_guard.path(),
+        vec![],
+    )
+    .await
+    .unwrap();
+    let addr = host.addr;
+    let fp = host.cert_fingerprint_sha256.clone();
+
+    let pair_a = host.state.create_pairing_code(60_000).unwrap();
+    let (_, b_a) = https_req(
+        addr,
+        &fp,
+        Method::POST,
+        "/api/pair/complete",
+        None,
+        None,
+        serde_json::to_vec(&PairingCompleteRequest {
+            pairing_code: pair_a,
+            device_name: "healthy-mac".into(),
+        })
+        .unwrap(),
+    )
+    .await;
+    let dev_healthy: PairingCompleteResponse = serde_json::from_slice(&b_a).unwrap();
+
+    let pair_b = host.state.create_pairing_code(60_000).unwrap();
+    let (_, b_b) = https_req(
+        addr,
+        &fp,
+        Method::POST,
+        "/api/pair/complete",
+        None,
+        None,
+        serde_json::to_vec(&PairingCompleteRequest {
+            pairing_code: pair_b,
+            device_name: "stalled-peer".into(),
+        })
+        .unwrap(),
+    )
+    .await;
+    let dev_stalled: PairingCompleteResponse = serde_json::from_slice(&b_b).unwrap();
+
+    let mut ws_healthy = connect_pinned_wss(addr, &fp, &dev_healthy.token, 0).await;
+    // Intentionally NEVER poll/read ws_stalled to induce real TCP/WSS socket backpressure
+    let ws_stalled = connect_pinned_wss(addr, &fp, &dev_stalled.token, 0).await;
+
+    let (sentinel_tx, mut sentinel_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut sentinel_tx = Some(sentinel_tx);
+    let healthy_received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let healthy_progress = Arc::new(Notify::new());
+    let h_rec_clone = Arc::clone(&healthy_received);
+    let h_prog_clone = Arc::clone(&healthy_progress);
+    let healthy_reader = tokio::spawn(async move {
+        while let Some(Ok(msg)) = ws_healthy.next().await {
+            if let tokio_tungstenite::tungstenite::Message::Text(txt) = msg {
+                let c = h_rec_clone.fetch_add(1, Ordering::SeqCst) + 1;
+                h_prog_clone.notify_waiters();
+                if txt.contains("SKIFF_HEALTHY_SENTINEL") {
+                    if let Some(tx) = sentinel_tx.take() {
+                        let _ = tx.send(());
+                    }
+                    return (c, ws_healthy);
+                }
+            }
+        }
+        (h_rec_clone.load(Ordering::SeqCst), ws_healthy)
+    });
+
+    // Flood 256 x 16 KiB (~4 MiB) across events_tx while ws_stalled never reads TCP.
+    // Pace every 32 msgs (< WS_OUTBOUND_QUEUE_CAP) waiting for healthy consumer progress so ws_healthy never overflows its 64-cap queue.
+    let big_pad = "X".repeat(16 * 1024);
+    for seq_idx in 1..=256u64 {
+        let _ = host.state.events_tx.send(HostEvent {
+            seq: seq_idx,
+            kind: "terminal".into(),
+            role: None,
+            text: Some(format!("flood-{seq_idx}-{big_pad}")),
+            approval_id: None,
+            summary: None,
+            decision: None,
+            controller_device_id: None,
+        });
+        if seq_idx % 32 == 0 {
+            let target = (seq_idx as usize).saturating_sub(16);
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                while healthy_received.load(Ordering::SeqCst) < target {
+                    healthy_progress.notified().await;
+                }
+            })
+            .await;
+        }
+    }
+
+    // Healthy client MUST still receive fresh end-to-end command events cleanly without stalling behind ws_stalled
+    let (st_sentinel, _) = https_req(
+        addr,
+        &fp,
+        Method::POST,
+        "/api/commands",
+        Some(&dev_healthy.token),
+        None,
+        serde_json::to_vec(&CommandRequest {
+            command_id: "cmd-healthy-sentinel".into(),
+            kind: "send_message".into(),
+            payload: "SKIFF_HEALTHY_SENTINEL".into(),
+        })
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st_sentinel, StatusCode::OK);
+
+    tokio::time::timeout(Duration::from_secs(1), &mut sentinel_rx)
+        .await
+        .expect("healthy WSS client must remain unblocked under another socket's flood")
+        .unwrap();
+    let (healthy_count, mut ws_healthy) = tokio::time::timeout(Duration::from_secs(1), healthy_reader)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(healthy_count >= 257, "expected >= 257 messages delivered to healthy client, got {healthy_count}");
+
+    // Revoke stalled device while still unread -> HTTP revoke + server teardown completes under <1s & HTTP 401
+    let t_rev = Instant::now();
+    let (st_rev, _) = https_req(
+        addr,
+        &fp,
+        Method::POST,
+        &format!("/api/devices/{}/revoke", dev_stalled.device_id),
+        Some(&dev_healthy.token),
+        None,
+        vec![],
+    )
+    .await;
+    assert_eq!(st_rev, StatusCode::OK);
+    assert!(t_rev.elapsed() < Duration::from_secs(1));
+
+    let (st_stalled_401, _) = https_req(
+        addr,
+        &fp,
+        Method::GET,
+        "/api/events?since=0",
+        Some(&dev_stalled.token),
+        None,
+        vec![],
+    )
+    .await;
+    assert_eq!(st_stalled_401, StatusCode::UNAUTHORIZED);
+
+    let overflow_drops = host.state.ws_queue_overflow_drops.load(Ordering::Relaxed);
+    println!(
+        "SP14_BACKPRESSURE_PROBE={}",
+        serde_json::json!({
+            "healthy_msgs_received": healthy_count,
+            "ws_queue_overflow_drops": overflow_drops,
+            "stalled_revoke_ms": t_rev.elapsed().as_millis()
+        })
+    );
+
+    let _ = ws_healthy.close(None).await;
+    drop(ws_stalled);
+    tokio::time::timeout(Duration::from_millis(1500), host.shutdown())
+        .await
+        .expect("host shutdown with stalled peer exceeded 1.5s deadline");
+    drop(host);
     let dir_path = dir_guard.path().clone();
     drop(dir_guard);
     assert!(!dir_path.exists(), "temp folder {} must be deleted cleanly", dir_path.display());

@@ -10,7 +10,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{future::join_all, SinkExt, StreamExt};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as HyperBuilder;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -22,9 +22,12 @@ use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme}
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
@@ -226,6 +229,8 @@ pub struct HostState {
     worker_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     shutdown_rx: watch::Receiver<bool>,
     ws_session_dones: StdMutex<Vec<oneshot::Receiver<()>>>,
+    ws_abort_handles: StdMutex<Vec<tokio::task::AbortHandle>>,
+    pub ws_queue_overflow_drops: AtomicU64,
 }
 
 fn init_db(db_path: &Path) -> Result<Connection, String> {
@@ -314,6 +319,8 @@ impl HostState {
             worker_task: StdMutex::new(None),
             shutdown_rx,
             ws_session_dones: StdMutex::new(Vec::new()),
+            ws_abort_handles: StdMutex::new(Vec::new()),
+            ws_queue_overflow_drops: AtomicU64::new(0),
         }))
     }
 
@@ -321,6 +328,12 @@ impl HostState {
         let (done_tx, done_rx) = oneshot::channel();
         self.ws_session_dones.lock().unwrap().push(done_rx);
         (self.shutdown_rx.clone(), done_tx)
+    }
+
+    fn register_ws_abort_handle(&self, handle: tokio::task::AbortHandle) {
+        let mut guard = self.ws_abort_handles.lock().unwrap();
+        guard.retain(|h| !h.is_finished());
+        guard.push(handle);
     }
 
     fn with_db<F, R>(&self, f: F) -> Result<R, StatusCode>
@@ -605,8 +618,10 @@ impl HostState {
 
     pub async fn cleanup_resources(&self) {
         let dones: Vec<_> = self.ws_session_dones.lock().unwrap().drain(..).collect();
-        for rx in dones {
-            let _ = tokio::time::timeout(Duration::from_millis(500), rx).await;
+        let _ = tokio::time::timeout(Duration::from_millis(800), join_all(dones)).await;
+        let abort_handles: Vec<_> = self.ws_abort_handles.lock().unwrap().drain(..).collect();
+        for ah in abort_handles {
+            ah.abort();
         }
         if let Some(h) = self.worker_task.lock().unwrap().take() {
             h.abort();
@@ -1140,35 +1155,127 @@ async fn handle_ws(
     }))
 }
 
-async fn bounded_close_ws(ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>) {
-    let _ = tokio::time::timeout(Duration::from_millis(50), ws_tx.send(Message::Close(None))).await;
-    let _ = tokio::time::timeout(Duration::from_millis(25), ws_tx.close()).await;
+pub const WS_OUTBOUND_QUEUE_CAP: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WsExitReason {
+    Revoked,
+    HostShutdown,
+    QueueOverflow,
+    ClientClosed,
+    WriteTimeoutOrError,
 }
 
-async fn send_ws_cancellable(
-    ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+pub trait WsSink: Send {
+    fn send_text<'a>(
+        &'a mut self,
+        msg: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ()>> + Send + 'a>>;
+    fn send_close<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+}
+
+impl WsSink for futures_util::stream::SplitSink<WebSocket, Message> {
+    fn send_text<'a>(
+        &'a mut self,
+        msg: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ()>> + Send + 'a>> {
+        Box::pin(async move { self.send(Message::Text(msg.into())).await.map_err(|_| ()) })
+    }
+
+    fn send_close<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let _ = self.send(Message::Close(None)).await;
+            let _ = self.close().await;
+        })
+    }
+}
+
+async fn bounded_close_ws_sink<S: WsSink + ?Sized>(sink: &mut S, close_timeout: Duration) {
+    let _ = tokio::time::timeout(close_timeout, sink.send_close()).await;
+}
+
+async fn bounded_close_ws(ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>) {
+    bounded_close_ws_sink(ws_tx, Duration::from_millis(75)).await;
+}
+
+pub async fn drive_ws_outbound<S: WsSink>(
+    sink: &mut S,
+    out_rx: &mut mpsc::Receiver<String>,
     revoke_rx: &mut watch::Receiver<bool>,
     host_shutdown_rx: &mut watch::Receiver<bool>,
-    payload: String,
-) -> bool {
-    if *revoke_rx.borrow() || *host_shutdown_rx.borrow() {
-        bounded_close_ws(ws_tx).await;
-        return false;
-    }
-    tokio::select! {
-        biased;
-        changed = revoke_rx.changed() => {
-            let _ = changed;
-            bounded_close_ws(ws_tx).await;
-            false
+    overflow_rx: &mut watch::Receiver<bool>,
+    write_timeout: Duration,
+    close_timeout: Duration,
+) -> WsExitReason {
+    loop {
+        if *revoke_rx.borrow() {
+            bounded_close_ws_sink(sink, close_timeout).await;
+            return WsExitReason::Revoked;
         }
-        shut = host_shutdown_rx.changed() => {
-            let _ = shut;
-            bounded_close_ws(ws_tx).await;
-            false
+        if *host_shutdown_rx.borrow() {
+            bounded_close_ws_sink(sink, close_timeout).await;
+            return WsExitReason::HostShutdown;
         }
-        res = tokio::time::timeout(Duration::from_millis(250), ws_tx.send(Message::Text(payload.into()))) => {
-            matches!(res, Ok(Ok(())))
+        if *overflow_rx.borrow() {
+            bounded_close_ws_sink(sink, close_timeout).await;
+            return WsExitReason::QueueOverflow;
+        }
+
+        let next_msg = tokio::select! {
+            biased;
+            _ = revoke_rx.changed() => {
+                bounded_close_ws_sink(sink, close_timeout).await;
+                return WsExitReason::Revoked;
+            }
+            _ = host_shutdown_rx.changed() => {
+                bounded_close_ws_sink(sink, close_timeout).await;
+                return WsExitReason::HostShutdown;
+            }
+            res_ovf = overflow_rx.changed() => {
+                bounded_close_ws_sink(sink, close_timeout).await;
+                if res_ovf.is_ok() && *overflow_rx.borrow() {
+                    return WsExitReason::QueueOverflow;
+                }
+                return WsExitReason::ClientClosed;
+            }
+            maybe = out_rx.recv() => {
+                match maybe {
+                    Some(m) => m,
+                    None => {
+                        bounded_close_ws_sink(sink, close_timeout).await;
+                        return WsExitReason::ClientClosed;
+                    }
+                }
+            }
+        };
+
+        let reason = {
+            let send_fut = sink.send_text(next_msg);
+            tokio::pin!(send_fut);
+
+            tokio::select! {
+                biased;
+                _ = revoke_rx.changed(), if !*revoke_rx.borrow() => Some(WsExitReason::Revoked),
+                _ = host_shutdown_rx.changed(), if !*host_shutdown_rx.borrow() => Some(WsExitReason::HostShutdown),
+                res_ovf = overflow_rx.changed(), if !*overflow_rx.borrow() => {
+                    if res_ovf.is_ok() && *overflow_rx.borrow() {
+                        Some(WsExitReason::QueueOverflow)
+                    } else {
+                        Some(WsExitReason::ClientClosed)
+                    }
+                }
+                res = tokio::time::timeout(write_timeout, &mut send_fut) => {
+                    if !matches!(res, Ok(Ok(()))) {
+                        Some(WsExitReason::WriteTimeoutOrError)
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(exit_reason) = reason {
+            bounded_close_ws_sink(sink, close_timeout).await;
+            return exit_reason;
         }
     }
 }
@@ -1190,6 +1297,26 @@ async fn run_ws_session(
         let _ = done_tx.send(());
         return;
     }
+
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(WS_OUTBOUND_QUEUE_CAP);
+    let (overflow_tx, mut overflow_rx) = watch::channel(false);
+    let mut w_revoke = revoke_rx.clone();
+    let mut w_shutdown = host_shutdown_rx.clone();
+
+    let writer_handle = tokio::spawn(async move {
+        drive_ws_outbound(
+            &mut ws_tx,
+            &mut out_rx,
+            &mut w_revoke,
+            &mut w_shutdown,
+            &mut overflow_rx,
+            Duration::from_millis(250),
+            Duration::from_millis(75),
+        )
+        .await
+    });
+    state.register_ws_abort_handle(writer_handle.abort_handle());
+    let mut writer_handle = Some(writer_handle);
 
     let init_payload: Result<Vec<String>, ()> = state
         .with_db(|db| {
@@ -1230,66 +1357,127 @@ async fn run_ws_session(
         })
         .map_err(|_| ());
 
+    let mut aborted_early = false;
     if let Ok(backlog_msgs) = init_payload {
         for msg in backlog_msgs {
-            if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, &mut host_shutdown_rx, msg).await {
-                let _ = done_tx.send(());
-                return;
+            if *revoke_rx.borrow() || *host_shutdown_rx.borrow() {
+                aborted_early = true;
+                break;
+            }
+            match out_tx.try_send(msg) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    state.ws_queue_overflow_drops.fetch_add(1, Ordering::Relaxed);
+                    let _ = overflow_tx.send(true);
+                    aborted_early = true;
+                    break;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    aborted_early = true;
+                    break;
+                }
             }
         }
     }
 
-    loop {
-        if *revoke_rx.borrow() || *host_shutdown_rx.borrow() {
-            bounded_close_ws(&mut ws_tx).await;
-            break;
-        }
-        tokio::select! {
-            biased;
-            changed = revoke_rx.changed() => {
-                let _ = changed;
-                bounded_close_ws(&mut ws_tx).await;
+    if !aborted_early {
+        let mut wh = writer_handle.take().unwrap();
+        loop {
+            if *revoke_rx.borrow() || *host_shutdown_rx.borrow() {
+                writer_handle = Some(wh);
                 break;
             }
-            shut = host_shutdown_rx.changed() => {
-                let _ = shut;
-                bounded_close_ws(&mut ws_tx).await;
-                break;
-            }
-            ev_res = bcast_rx.recv() => {
-                match ev_res {
-                    Ok(ev) => {
-                        let txt = serde_json::to_string(&ev).unwrap();
-                        if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, &mut host_shutdown_rx, txt).await {
-                            break;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let snap_msg = state.with_db(|db| {
-                            let snap = HostState::build_snapshot_from_db(db)?;
-                            Ok(serde_json::json!({ "kind": "snapshot_required", "snapshot": snap }).to_string())
-                        });
-                        match snap_msg {
-                            Ok(msg) => {
-                                if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, &mut host_shutdown_rx, msg).await {
+            tokio::select! {
+                biased;
+                _ = revoke_rx.changed() => {
+                    writer_handle = Some(wh);
+                    break;
+                }
+                _ = host_shutdown_rx.changed() => {
+                    writer_handle = Some(wh);
+                    break;
+                }
+                _ = &mut wh => {
+                    // Writer already exited (cleanly or on stalled write timeout)
+                    break;
+                }
+                ev_res = bcast_rx.recv() => {
+                    match ev_res {
+                        Ok(ev) => {
+                            let txt = serde_json::to_string(&ev).unwrap();
+                            match out_tx.try_send(txt) {
+                                Ok(()) => {}
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    state.ws_queue_overflow_drops.fetch_add(1, Ordering::Relaxed);
+                                    let _ = overflow_tx.send(true);
+                                    writer_handle = Some(wh);
+                                    break;
+                                }
+                                Err(mpsc::error::TrySendError::Closed(_)) => {
+                                    writer_handle = Some(wh);
                                     break;
                                 }
                             }
-                            Err(_) => break,
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            bcast_rx = state.events_tx.subscribe();
+                            let snap_msg = state.with_db(|db| {
+                                let snap = HostState::build_snapshot_from_db(db)?;
+                                Ok(serde_json::json!({ "kind": "snapshot_required", "snapshot": snap }).to_string())
+                            });
+                            match snap_msg {
+                                Ok(msg) => {
+                                    match out_tx.try_send(msg) {
+                                        Ok(()) => {}
+                                        Err(mpsc::error::TrySendError::Full(_)) => {
+                                            state.ws_queue_overflow_drops.fetch_add(1, Ordering::Relaxed);
+                                            let _ = overflow_tx.send(true);
+                                            writer_handle = Some(wh);
+                                            break;
+                                        }
+                                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                                            writer_handle = Some(wh);
+                                            break;
+                                        }
+                                    }
+                                }
+                                Err(_) => {
+                                    writer_handle = Some(wh);
+                                    break;
+                                }
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Closed) => {
+                            writer_handle = Some(wh);
+                            break;
                         }
                     }
-                    Err(broadcast::error::RecvError::Closed) => break,
                 }
-            }
-            incoming = ws_rx.next() => {
-                match incoming {
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) => break,
+                incoming = ws_rx.next() => {
+                    match incoming {
+                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
+                            writer_handle = Some(wh);
+                            break;
+                        }
+                        Some(Ok(_)) => {}
+                    }
                 }
             }
         }
     }
+
+    drop(out_tx);
+    if let Some(wh) = writer_handle {
+        let mut wh = wh;
+        if tokio::time::timeout(Duration::from_millis(200), &mut wh)
+            .await
+            .is_err()
+        {
+            wh.abort();
+            let _ = wh.await;
+        }
+    }
+    drop(overflow_tx);
     let _ = done_tx.send(());
 }
 
