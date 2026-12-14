@@ -185,4 +185,37 @@ test -f "$LATEST_RUN_DIR/02-matrix.txt"
 grep -q 'Running sp08-security-posix' "$TMP_TEST_DIR/failed_only.stdout"
 ! grep -q 'Running sp01-posix' "$TMP_TEST_DIR/failed_only.stdout"
 
+echo "7. Testing CDX-MAC-005 (--dry-run live-probe guard), CDX-MAC-006 (ENV_FAIL rerun), and CDX-MAC-008 (explicit OUT_DIR no overwrite)..."
+# 7a. CDX-MAC-005: --dry-run --live-probe-only must NOT make network calls even with SKIFF_* env vars set (point at blackhole closed port; network attempt would fail)
+DRY_LIVE_OUT="$TMP_TEST_DIR/dry-live-out"
+mkdir -p "$DRY_LIVE_OUT"
+OUT_DIR="$DRY_LIVE_OUT" SKIFF_HOST_URL="https://127.0.0.1:1" SKIFF_PAIRING_CODE="dummy-code" SKIFF_CERT_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
+  bash "$RUN_SCRIPT" --dry-run --live-probe-only >"$TMP_TEST_DIR/dry_live.stdout"
+grep -q 'DRY_RUN_SKIPPED_LIVE_PROBE' "$DRY_LIVE_OUT/03-sp14-cross-device.txt"
+test ! -f "$DRY_LIVE_OUT/03-sp14-cross-device.json"
+
+# 7b. CDX-MAC-006: --failed-only must pick SKIPPED failure_kind=ENV_FAIL rows too
+ENV_SEED_DIR="$TMP_TEST_DIR/seed-env-fail"
+mkdir -p "$ENV_SEED_DIR"
+cat > "$ENV_SEED_DIR/02-matrix.txt" <<'EOF'
+RESULT=sp01-posix PASS passed=8 failed=0 skipped=0 failure_kind=NONE
+RESULT=sp12-perf-bench SKIPPED failure_kind=ENV_FAIL reason=MISSING_BRANCH_WORKTREE:spike/m0-wave3
+EOF
+ENV_RERUN_BASE="$TMP_TEST_DIR/env-rerun-base"
+mkdir -p "$ENV_RERUN_BASE"
+OUT_BASE="$ENV_RERUN_BASE" bash "$RUN_SCRIPT" --dry-run --failed-only --from-dir "$ENV_SEED_DIR" >"$TMP_TEST_DIR/env_failed_only.stdout"
+grep -q 'Running sp12-perf-bench' "$TMP_TEST_DIR/env_failed_only.stdout"
+! grep -q 'Running sp01-posix' "$TMP_TEST_DIR/env_failed_only.stdout"
+
+# 7c. CDX-MAC-008: Reusing a populated explicit OUT_DIR nests into OUT_DIR/run-* without overwriting prior 00-prereqs.txt
+REUSE_OUT="$TMP_TEST_DIR/reuse-out"
+mkdir -p "$REUSE_OUT"
+OUT_DIR="$REUSE_OUT" bash "$RUN_SCRIPT" --prereqs-only >"$TMP_TEST_DIR/reuse1.stdout"
+FIRST_HASH="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$REUSE_OUT/00-prereqs.txt")"
+OUT_DIR="$REUSE_OUT" bash "$RUN_SCRIPT" --prereqs-only >"$TMP_TEST_DIR/reuse2.stdout"
+SECOND_HASH="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$REUSE_OUT/00-prereqs.txt")"
+test "$FIRST_HASH" = "$SECOND_HASH"
+NESTED_COUNT="$(find "$REUSE_OUT" -maxdepth 2 -name '00-prereqs.txt' | wc -l | tr -d ' ')"
+test "$NESTED_COUNT" -eq 2
+
 echo "SP14_KIT_SANITIZER_ALL_PASS"

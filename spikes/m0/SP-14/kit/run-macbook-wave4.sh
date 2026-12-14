@@ -90,6 +90,9 @@ OUT_BASE="$(to_host_path "${OUT_BASE:-${TMPDIR:-/tmp}/skiff-wave4-macbook-result
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 if [ -n "${OUT_DIR:-}" ]; then
   OUT_DIR="$(to_host_path "$OUT_DIR")"
+  if [ -f "$OUT_DIR/02-matrix.txt" ] || [ -f "$OUT_DIR/00-prereqs.txt" ] || [ -f "$OUT_DIR/03-sp14-cross-device.json" ]; then
+    OUT_DIR="$OUT_DIR/run-$RUN_ID"
+  fi
 else
   OUT_DIR="$OUT_BASE/run-$RUN_ID"
 fi
@@ -200,10 +203,24 @@ esac
 
 resolve_branch_sha() {
   local branch="$1"
+  local local_sha=""
+  local remote_sha=""
   if git -C "$REPO_ROOT" rev-parse --verify "refs/heads/$branch" >/dev/null 2>&1; then
-    git -C "$REPO_ROOT" rev-parse "refs/heads/$branch"
-  elif git -C "$REPO_ROOT" rev-parse --verify "refs/remotes/origin/$branch" >/dev/null 2>&1; then
-    git -C "$REPO_ROOT" rev-parse "refs/remotes/origin/$branch"
+    local_sha="$(git -C "$REPO_ROOT" rev-parse "refs/heads/$branch")"
+  fi
+  if git -C "$REPO_ROOT" rev-parse --verify "refs/remotes/origin/$branch" >/dev/null 2>&1; then
+    remote_sha="$(git -C "$REPO_ROOT" rev-parse "refs/remotes/origin/$branch")"
+  fi
+  if [ -n "$local_sha" ] && [ -n "$remote_sha" ]; then
+    if [ "$local_sha" != "$remote_sha" ] && git -C "$REPO_ROOT" merge-base --is-ancestor "$local_sha" "$remote_sha" >/dev/null 2>&1; then
+      echo "$remote_sha"
+    else
+      echo "$local_sha"
+    fi
+  elif [ -n "$remote_sha" ]; then
+    echo "$remote_sha"
+  elif [ -n "$local_sha" ]; then
+    echo "$local_sha"
   else
     echo "MISSING"
   fi
@@ -361,7 +378,7 @@ PY
   echo "Reading failed steps from: $PREV_MATRIX"
   while IFS= read -r line; do
     case "$line" in
-      RESULT=*\ FAIL\ *|RESULT=*\ LOG_COLLECTION_FAILED*)
+      RESULT=*\ FAIL\ *|RESULT=*\ LOG_COLLECTION_FAILED*|RESULT=*\ SKIPPED\ *failure_kind=ENV_FAIL*)
         step_tok="${line#RESULT=}"
         step_tok="${step_tok%% *}"
         SELECTED_STEPS+=("$step_tok")
@@ -388,17 +405,18 @@ should_run_step() {
   return 1
 }
 
-resolve_branch_tree() {
-  local branch="$1"
+resolve_sha_tree() {
+  local sha="$1"
   local dest="$2"
-  local ref=""
-  if git -C "$REPO_ROOT" rev-parse --verify "refs/heads/$branch" >/dev/null 2>&1; then
-    ref="refs/heads/$branch"
-  elif git -C "$REPO_ROOT" rev-parse --verify "refs/remotes/origin/$branch" >/dev/null 2>&1; then
-    ref="refs/remotes/origin/$branch"
-  fi
-  if [ -n "$ref" ]; then
-    git -C "$REPO_ROOT" worktree add --detach "$dest" "$ref" >/dev/null 2>&1 && echo "$dest" && return 0
+  if [ -n "$sha" ] && [ "$sha" != "MISSING" ]; then
+    if git -C "$REPO_ROOT" worktree add --detach "$dest" "$sha" >/dev/null 2>&1; then
+      local actual
+      actual="$(git -C "$dest" rev-parse HEAD 2>/dev/null || echo "")"
+      if [ "$actual" = "$sha" ]; then
+        echo "$dest"
+        return 0
+      fi
+    fi
   fi
   echo ""
 }
@@ -408,13 +426,13 @@ STEP_FAILS=0
 
 if [ "$MODE" != "live_probe_only" ] && [ "$DRY_RUN" -eq 0 ]; then
   if should_run_step "sp01-posix" || should_run_step "sp02-tauri-build" || should_run_step "sp05-sqlite-posix"; then
-    WT_W1="$(resolve_branch_tree "spike/m0-wave1" "$TEMP_STAGE/wt-wave1")"
+    WT_W1="$(resolve_sha_tree "$SHA_W1" "$TEMP_STAGE/wt-wave1")"
   fi
   if should_run_step "sp04-pty-posix" || should_run_step "sp08-security-posix" || should_run_step "sp09-webview-build"; then
-    WT_W2="$(resolve_branch_tree "spike/m0-wave2" "$TEMP_STAGE/wt-wave2")"
+    WT_W2="$(resolve_sha_tree "$SHA_W2" "$TEMP_STAGE/wt-wave2")"
   fi
   if should_run_step "sp12-perf-bench" || should_run_step "sp13-recovery-posix"; then
-    WT_W3="$(resolve_branch_tree "spike/m0-wave3" "$TEMP_STAGE/wt-wave3")"
+    WT_W3="$(resolve_sha_tree "$SHA_W3" "$TEMP_STAGE/wt-wave3")"
   fi
 fi
 
@@ -490,8 +508,6 @@ fi
 if should_run_step "sp12-perf-bench"; then
   if [ "$DRY_RUN" -eq 1 ] || { [ -n "$WT_W3" ] && [ -f "$WT_W3/spikes/m0/SP-12/Cargo.toml" ]; }; then
     run_spike_step "sp12-perf-bench" "${WT_W3:-$REPO_ROOT}" cargo run --release --manifest-path "spikes/m0/SP-12/Cargo.toml" -- --soak-secs 10
-  elif [ -f "$REPO_ROOT/spikes/m0/SP-12/Cargo.toml" ]; then
-    run_spike_step "sp12-perf-bench" "$REPO_ROOT" cargo run --release --manifest-path "spikes/m0/SP-12/Cargo.toml" -- --soak-secs 10
   else
     echo "RESULT=sp12-perf-bench SKIPPED failure_kind=ENV_FAIL reason=MISSING_BRANCH_WORKTREE:spike/m0-wave3" >> "$OUT_DIR/02-matrix.txt"
     STEP_FAILS=$((STEP_FAILS + 1))
@@ -543,7 +559,9 @@ PY
 
 if [ "$MODE" = "all" ] || [ "$MODE" = "live_probe_only" ]; then
   echo "=== 4. Optional Live SP-14 Client Probe Against Windows Host (Single Pinned HTTPS Keep-Alive Socket) ==="
-  if [ -n "$HOST_URL" ] && [ -n "$PAIR_CODE" ] && [ -n "$CERT_SHA256" ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "DRY_RUN_SKIPPED_LIVE_PROBE" | tee "$OUT_DIR/03-sp14-cross-device.txt"
+  elif [ -n "$HOST_URL" ] && [ -n "$PAIR_CODE" ] && [ -n "$CERT_SHA256" ]; then
     python3 - "$HOST_URL" "$PAIR_CODE" "$CERT_SHA256" > "$OUT_DIR/03-sp14-cross-device.json" <<'PY'
 import hashlib, http.client, json, ssl, sys, time, urllib.parse
 
