@@ -1,43 +1,52 @@
-# Skiff Orchestration Status (Single Entrypoint)
+# Skiff — Orchestration Status (`M0 Technical Validation`)
 
-- **Updated At**: 2026-12-14T09:58:00+09:00
-- **Current Milestone & Wave**: **M0 Technical Validation** — Wave 1 Conditionally Closed (`DEC-002`), Wave 2 Conditionally Accepted (`DEC-003`, except `SP-08` `REWORK_REQUIRED`), **Wave 3 Starting (`spike/m0-wave3`)**
-- **Active Branches (`github.com/bestcure/skiff`)**:
-  - `main` *(Default)*: Baseline specification ([`SKIFF_FINAL_DESIGN/docs/`](../SKIFF_FINAL_DESIGN/docs/)), [`Apache-2.0`](../LICENSE) license & notices ([`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)), and public status/decision docs (`spikes/` code NOT merged into `main`)
-  - `develop`: Aligned with `main`
-  - `spike/m0-wave1`: Wave 0–1 PoC spikes (`SP-01`, `SP-02`, `SP-03`, `SP-05`) & Wave 1–2 orchestration archives ([`sha-migration-map.csv`](reports/sha-migration-map.csv))
-  - `spike/m0-wave2`: Wave 2 PoC spikes (`SP-04`, `SP-08`, `SP-09`, `SP-10`, `SP-11`) & `ADR-005`..`ADR-009` (`Proposed`) @ **`9b948c4c35be7b5d372287277d49fd485489d6ce`** *(pre-rewrite Candidate `faa53f10b0cab8456c61a618a8ec89f9b5b141aa`, identical `spikes/` tree `7d631a60`)*
-  - `spike/m0-wave3` *(Next / Track A)*: `SP-08` Security Probe (`CDX-W2-030` + `CLD-W2-028`), minimal `gix` comparison Probe, and Wave 3 (`SP-06`, `SP-07`, `SP-12`, `SP-13`)
+Single Entry Point for Skiff project validation status, independent verifier verdicts, and active user approval gates.
 
----
+## 1. Current State Summary
+- **Current Milestone**: `M0 — Technical Validation` (Product implementation `apps/`, `crates/`, `packages/`: **Not Started**)
+- **Current Wave**: **Wave 3** (3-round bounded auto-rework cycle **Completed / Stopped at cap** — awaiting User Disposition)
+- **Active Branch (`Wave 3`)**: `spike/m0-wave3` (Local branch pending push approval)
+- **Latest Wave 3 Candidate SHA**: `f9d06f8c1f50bee1f4830b4b714e263e46a0d945`
+- **Public Governance / Docs Entry Branch**: `main` / `develop` (`spike/m0-wave1` holds archived reports & prompts)
+- **Wave 1 Gate (Windows)**: `Conditional Acceptance` (SHA `4db7271e81af3b1c656cee287650f5c992ca75bb`, [`DEC-002`](docs/verification/DECISIONS/DEC-002-wave1-conditional-closure.md))
+- **Wave 2 Gate (Windows)**: `Conditional Acceptance` for `SP-04`, `SP-09` (Win), `SP-10`, `SP-11`; `SP-08` remains `REWORK_REQUIRED` (SHA `faa53f10b0cab8456c61a618a8ec89f9b5b141aa`, [`DEC-003`](docs/verification/DECISIONS/DEC-003-wave2-disposition.md))
+- **Wave 3 Gate (Final Round 3 @ `f9d06f8`)**:
+  - **Codex (`-s read-only`)**: `REWORK_REQUIRED` (sole residual Blocking finding: **`CDX-W3R3-001`** on `SP-13`)
+  - **Claude Code (`dontAsk`)**: `PASS_WITH_CONSTRAINTS` (`0` Blocking, `5` Non-Blocking notes `CLD-W3R3-001`..`005`)
+  - **Latest Summary**: [`.orchestration/reports/wave3-f9d06f8/SUMMARY.md`](.orchestration/reports/wave3-f9d06f8/SUMMARY.md)
+  - **Finding Register**: [`.orchestration/FINDING_REGISTER.md`](.orchestration/FINDING_REGISTER.md)
 
-## 1. Spike Status & Independent Gate Verdicts
+## 2. Spike & Probe Status Overview
 
-| Wave | Spike | Status | Codex Original Verdict | Claude Original Verdict | Report / Branch Pointer |
-|---|---|---|---|---|---|
-| Wave 1 | `SP-01` (Runtime) | **Conditionally Closed (Windows)** | `REWORK_REQUIRED` (Wave 1 overall) | `PASS_WITH_CONSTRAINTS` | `spike/m0-wave1`: `.orchestration/reports/trackA-ea1c7b1/SUMMARY.md` |
-| Wave 1 | `SP-02` (Tauri Shell) | **Conditionally Closed (Windows)** | `Acceptable` (Win) / `Blocked` (macOS) | `PASS_WITH_CONSTRAINTS` | `spike/m0-wave1`: `.orchestration/reports/wave1-4a2e999/SUMMARY.md` |
-| Wave 1 | `SP-03` (Agent CLIs) | **Conditionally Closed (`CDX-006` A+B)** | `REWORK_REQUIRED` (`CDX-006`) | `PASS_WITH_CONSTRAINTS` | [`DEC-002`](../docs/decisions/DEC-002-wave1-conditional-closure.md) |
-| Wave 1 | `SP-05` (SQLite) | **Conditionally Closed (Windows)** | `Acceptable` (`CDX-021` Win lock) | `PASS_WITH_CONSTRAINTS` (`12/12`) | `spike/m0-wave1`: `.orchestration/reports/trackA-ea1c7b1/SUMMARY.md` |
-| Wave 2 | `SP-04` (PTY / ConPTY) | **Conditionally Accepted (Windows)** | `Acceptable with constraints` | `PASS_WITH_CONSTRAINTS` (`5/5`) | `spike/m0-wave1`: `.orchestration/reports/wave2-faa53f1/SUMMARY.md` |
-| Wave 2 | **`SP-08` (OS Isolation)** | **`REWORK_REQUIRED` (Retained)** | **`REWORK_REQUIRED` (`CDX-W2-030`)** | `PASS_WITH_CONSTRAINTS` (`3/3` + 59.5k fuzz) | [`DEC-003`](../docs/decisions/DEC-003-wave2-conditional-closure.md) · Probe queued on `spike/m0-wave3` |
-| Wave 2 | `SP-09` (Dockview / WebView) | **Conditionally Accepted (Win IPC) / `Blocked` (macOS)** | `Acceptable` (Win) / `Blocked` (macOS) | `PASS_WITH_CONSTRAINTS` (Win) / `Blocked` | `spike/m0-wave1`: `.orchestration/reports/wave2-4d44a80/SUMMARY.md` |
-| Wave 2 | `SP-10` (Git Engine) | **Conditionally Accepted (Hybrid provisional)** | `Acceptable with constraints` | `PASS_WITH_CONSTRAINTS` (`5/5` parity) | Minimal `gix` probe queued on `spike/m0-wave3` |
-| Wave 2 | `SP-11` (Visual Review) | **Conditionally Accepted (Windows Edge)** | `Acceptable` | `PASS_WITH_CONSTRAINTS` (`3/3` + `unexpected: 1`) | `spike/m0-wave1`: `.orchestration/reports/wave2-4d44a80/SUMMARY.md` |
-| Wave 3 | `SP-06`, `SP-07`, `SP-12`, `SP-13` | **In Progress (`spike/m0-wave3`)** | Pending | Pending | Tracked on `spike/m0-wave3` (results will sync here) |
+### Wave 3 & Targeted Probes (`spike/m0-wave3` @ `f9d06f8c1f50bee1f4830b4b714e263e46a0d945`)
+| Item | Scope / ADR | Codex R3 Verdict | Claude Code R3 Verdict | Current Status / Key Constraints |
+|---|---|---|---|---|
+| `SP-08-security-probe` | Safe Handle-Based File Probe (`af49cd7`) | `Acceptable` | Covered in R1/R2 (`Acceptable`) | Proves `NtCreateFile(RootDirectory)` + `GetFinalPathNameByHandleW` + ADS `:stream` rejection + non-writable `FILE_SHARE_WRITE=0` fail-closed. **Note**: Formal `SP-08` remains `REWORK_REQUIRED`; real-agent `L2`/`L3` isolation remains `Not Verified`; unattended `Autonomous` denied (`CLD-W2-028`). |
+| `SP-10-gix-probe` | `gix` vs `git2` vs Git CLI Probe | `Acceptable` | Covered in R1/R2 | Read-only status/history parity (0-byte Korean path exact); CLI retains worktree (`add_worktree`/`remove_worktree`) + mutations. `uluru` (`MPL-2.0`) attribution required if `gix` stays in dependency tree. |
+| `SP-06` | Remote Protocol (`ADR-010` Proposed) | `Validated with Constraints` | `PASS_WITH_CONSTRAINTS` (`3/3`) | mTLS/TLS SPKI fingerprint pin + loopback/explicit remote mode + pairing token 1-use + lease + cursor/snapshot recovery verified (`TlsConnector::connect` `BadSignature` & match). Real Tailscale/Funnel header + POSIX runtime remain `Blocked`/`Pending Wave 4`. |
+| `SP-07` | Mobile / PWA (`ADR-011` Proposed) | `Validated with Constraints` (Emulation) / `Blocked` (iPhone) | `PASS_WITH_CONSTRAINTS` (`1/1`, Edge `390x844`) | Mobile emulation verified (`#17171c`/`#c5c8ed`, pre-send `localStorage`, single-flight `flushOfflineDrafts` + concurrent abort guard). Real iPhone Safari/PWA TLS/install/background suspend remains `Blocked` (Wave 4). |
+| `SP-12` | Performance Benchmark (`ADR-012` Proposed) | `Validated with Constraints` | `PASS_WITH_CONSTRAINTS` (`0` warnings) | Release idle `6.957 MB` WS / `1.910 MB` Private; 4-PTY delta `+0.156 MB` (`29.668 MB` children Private); bounded queue/semaphore + backpressure (`2552/2552` soak); visible `30.7ms` render; `0.018ms` ADE / `2.158ms` local TLS vs `77.342ms` 60ms-proxy. Initial `50MB`/`200MB`/`1.5s`/`500ms` targets preserved unchanged. |
+| `SP-13` | Recovery / Resilience (`ADR-013` Proposed) | `REWORK_REQUIRED` (`CDX-W3R3-001`) | `PASS_WITH_CONSTRAINTS` (`2/2`) | 6-way `share_mode(0)` contention `1/5`, `--ui-client` survival, `--crash-mid-tx` kill/rollback, `MoveFileExW` sentinel replace pass. **Blocking (`CDX-W3R3-001`)**: `restore_from_backup` in `SP-13/src/lib.rs:489` deletes live target DB `-wal`/`-shm` sidecars *before* `MoveFileExW`, risking target DB corruption if replace fails. POSIX `flock`/`sysctl` blocked until Wave 4. |
 
----
+### Prior Waves Baseline
+- **Wave 1 (`spike/m0-wave1` @ `4db7271`)**: `SP-01`, `SP-02` (Windows), `SP-03` (w/ `CDX-006` contracts), `SP-05` -> **Conditionally Accepted (Windows)**; macOS/POSIX `Blocked`.
+- **Wave 2 (`spike/m0-wave2` @ `faa53f1`)**: `SP-04`, `SP-09` (Windows), `SP-10`, `SP-11` -> **Conditionally Accepted (Windows)**; `SP-08` -> **`REWORK_REQUIRED`** (`CDX-W2-030`, `CLD-W2-028`, M1 Security Broker + L2/L3 isolation pending).
+- **Proposed ADRs (`ADR-001`..`ADR-013`)**: All remain **Proposed** (none finalized).
 
-## 2. Open Blocking & Mandatory Constraints
+## 3. Residual Constraints & Blocking Root Cause
+- **Sole Wave 3 Blocking Finding — `CDX-W3R3-001` (`SP-13/src/lib.rs:489`)**:
+  - **Root Cause**: `restore_from_backup` unlinks live `<target>-wal` and `<target>-shm` before atomic file replacement, so a failed `MoveFileExW` leaves the existing main DB paired with discarded WAL frames.
+  - **Recommended Design Fix**: Verify/stage backup DB + companion `-wal`/`-shm` into an isolated pre-swap staging area (or open-exclusively snapshot/backup), perform atomic swap/rename of the primary DB cleanly, and clean sidecars **only after** commit/swap succeeds (plus clean rollback on swap failure).
+- **Platform & Validation Constraints**:
+  - **macOS & Physical iPhone**: `Blocked` until Wave 4 physical hardware execution (`SP-01..SP-14`, est. `~50–70 min` per [`docs/verification/macos-platform-repro.md`](docs/verification/macos-platform-repro.md)).
+  - **Physical Tailnet / DERP / Funnel**: `Blocked` until cross-device Wave 4 run.
+  - **Real Agent `L2`/`L3` OS Sandboxing (`SP-08`)**: `Not Verified`; unattended `Autonomous` & unverified `Custom` execution disabled by policy.
 
-- **`CDX-W2-030` (`SP-08` — `[BLOCKING]`, Unresolved)**: Parent directory handle opened with `FILE_SHARE_WRITE` before pathname leaf creation still exposes an `FSCTL_SET_REPARSE_POINT` mutation race (`59,555` empirical fuzz attempts `!=` structural proof). Pre-M0 Security Probe evaluating `NtCreateFile(RootDirectory)` vs omitting `FILE_SHARE_WRITE` + `CLD-W2-028` ADS blocking runs in Track A.
-- **Unattended `Autonomous` / `Custom` Execution**: **Denied by default** until real Agent CLI (`claude`, `codex`, `agy`) OS `L2`/`L3` isolation is verified.
-- **Platform `Blocked`**: macOS (`SP-01/02/04/05/08/09/12/14`) & real iPhone validation deferred to Wave 4 ([`macos-platform-repro.md`](../docs/verification/macos-platform-repro.md)); Wave 4 has NOT started.
-
----
-
-## 3. Pending User Approval Gates
-
-1. **Wave 3 Completion Review & Wave 4 Authorization** *(after Wave 3 Codex + Claude Code independent verification finishes)*
-2. **Wave 4 MacBook / iPhone Execution** (~45–65 min interactive test window upon entering Wave 4)
-3. **Final Tech-Stack Lock (`git2` vs `gix`, `ADR-001`..`ADR-013` Promotion & M1 Authorization)** *(strictly at M0 Gate Wave 5 completion)*
+## 4. Pending User Decisions / Approval Gates
+1. **Wave 3 (`CDX-W3R3-001`) Disposition**:
+   - **Option A**: Conditionally Accept Wave 3 (`SP-06/07/12` + probes) and register `CDX-W3R3-001` as a mandatory M1 Recovery Engine contract (matching Wave 1/2 precedent); OR
+   - **Option B**: Authorize a targeted 1-shot `SP-13` R4 patch + focused re-verification before closing Wave 3.
+2. **Branch Push (`spike/m0-wave3`)**:
+   - Currently kept local pending explicit user approval (`main`, `develop`, `spike/m0-wave1` host synced docs/reports cleanly).
+3. **Wave 4 (`SP-14` + MacBook / iPhone Hardware Verification)**:
+   - Do **NOT** start until user approves Wave 4 launch and schedules physical MacBook + iPhone test session (`~50–70 min`).

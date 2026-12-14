@@ -77,7 +77,7 @@ Launch `"$BIN"` **without** `--sp02-probe` and press each physical key combinati
 
 ## 3. Consolidated MacBook & iPhone Wave 4 Verification Runbook (Do NOT Start Until Wave 3 Gate)
 
-> **User Request Timing Rule**: Windows results **never** satisfy macOS or real iPhone acceptance. **Wave 4 has NOT started.** Request physical MacBook & iPhone execution time from the user upon entering Wave 4, supplying the exact commands, prerequisites, and estimated total runtime (**~45–65 min** including build & interactive checks).
+> **User Request Timing Rule**: Windows results **never** satisfy macOS or real iPhone acceptance. **Wave 4 has NOT started.** Request physical MacBook & iPhone execution time from the user upon entering Wave 4, supplying the exact commands, prerequisites, and estimated total runtime (**~50–70 min** including build & interactive checks).
 
 | Spike | Required macOS / iPhone Verification Scope | Est. Duration | Exact Runbook Command / Action (On Candidate `<SHA>`) |
 |---|---|---|---|
@@ -85,14 +85,16 @@ Launch `"$BIN"` **without** `--sp02-probe` and press each physical key combinati
 | `SP-02` | `WKWebView` cold/warm startup (`< 500ms` warm target), 11 `Cmd+*` hardware shortcuts | ~8 min | Build & run §2 commands above + interactive key table |
 | `SP-04` | `portable-pty` macOS POSIX PTY concurrency, resize, Hangul IME composition, CLI PTY | ~7 min | `cargo test --manifest-path spikes/m0/SP-04/pty-host/Cargo.toml` + Korean IME interactive input check in `xterm-harness` |
 | `SP-05` | Cross-process POSIX `flock` (`<db>.writelock` & `.backup-store.lock`) | ~4 min | `cargo test --manifest-path spikes/m0/SP-05/Cargo.toml` |
+| `SP-06` | Real Tailscale Direct/DERP behavior & Tailscale Funnel header rejection / loopback guard on POSIX | ~6 min | Run `SP-06` host over Tailscale HTTPS/WSS (`explicit remote mode`), verify paired access & strict origin/header checks |
 | `SP-08` | macOS `sandbox-exec`/Seatbelt or container `L2`/`L3` isolation, firmlink/symlink escapes | ~6 min | `cargo test --manifest-path spikes/m0/SP-08/Cargo.toml` + POSIX symlink/Seatbelt probe |
 | `SP-09` | Tauri `window.add_child` (`WKWebView`) z-order overlays, Retina scaling, fallback window | ~7 min | `pnpm --dir spikes/m0/SP-09 build && cargo build --release --features custom-protocol --manifest-path spikes/m0/SP-09/src-tauri/Cargo.toml` + `--sp09-probe` |
 | `SP-12` | Apple Silicon Release idle memory (`50MB`/`200MB` targets), cold/warm startup, 100k/50-repo timings | ~10 min | `cargo run --release --manifest-path spikes/m0/SP-12/Cargo.toml -- --bench` |
-| `SP-14` & `SP-07` (iPhone) | Live cross-device integration (Windows/Mac host ↔ MacBook client ↔ **real iPhone Safari/PWA** over Tailscale: TLS cert trust, PWA Home Screen install, mobile backgrounding/reconnect, controller lease handoff, IME) | ~15–20 min | Run `SP-06`/`SP-14` host daemon over Tailscale HTTPS/WSS (`explicit remote mode`), pair MacBook + iPhone once via 1-time token, test offline draft/reconnect/approval/lease handoff |
+| `SP-13` | POSIX `flock` & `sysctl` PID start-time identity, atomic rename over WAL (`-wal`/`-shm` consistency), reboot recovery | ~5 min | `cargo test --release --manifest-path spikes/m0/SP-13/Cargo.toml` (after POSIX lock/pid module) + forced kill & reboot probe |
+| `SP-14` & `SP-07` (iPhone) | Live cross-device integration (Windows/Mac host ↔ MacBook client ↔ **real iPhone Safari/PWA** over Tailscale: TLS cert trust, PWA Home Screen install, background suspend/reconnect, virtual keyboard overlap, controller lease handoff, IME) | ~15–20 min | Run `SP-06`/`SP-14` host daemon over Tailscale HTTPS/WSS (`explicit remote mode`), pair MacBook + iPhone once via 1-time token, test offline draft/reconnect/approval/lease handoff |
 
 ### Non-Local Interactive Test Notes for User (Wave 4 Pre-Check)
 1. **MacBook**: Ensure `xcode-select --install`, Rust (`rustup`), Node LTS, `pnpm`, and Playwright (`webkit` / Safari) are ready; keep Personal/Tailscale hostnames out of committed logs.
-2. **Real iPhone**: Test mobile Safari (`https://<tailscale-or-local-https>`, never public internet) vs added Home Screen PWA standalone mode (`display: standalone`), verifying background switch recovery, virtual keyboard overlap, and separating real-iPhone evidence from Desktop Chrome/Edge mobile emulation.
+2. **Real iPhone**: Test mobile Safari (`https://<tailscale-or-local-https>`, never public internet) vs added Home Screen PWA standalone mode (`display: standalone`), verifying TLS certificate trust, background switch recovery, virtual keyboard overlap, and separating real-iPhone evidence from Desktop Chrome/Edge mobile emulation.
 
 ---
 
