@@ -1,0 +1,29 @@
+   Compiling sp13-recovery v0.1.0 (<REPO_ROOT>\spikes\m0\SP-13)
+    Finished `release` profile [optimized] target(s) in 2.72s
+     Running unittests src\lib.rs (.orchestration\worktrees\wave3\spikes\m0\SP-13\target\release\build\sp13-recovery/c2a8641c48f783d2\out\sp13_recovery-c2a8641c48f783d2.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\sp13_worker.rs (.orchestration\worktrees\wave3\spikes\m0\SP-13\target\release\build\sp13-recovery/d2385868eaa39ea2\out\sp13_worker-d2385868eaa39ea2.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\recovery_tests.rs (.orchestration\worktrees\wave3\spikes\m0\SP-13\target\release\build\sp13-recovery/cad19564f93ee92a\out\recovery_tests-cad19564f93ee92a.exe)
+
+running 2 tests
+SP13_SUMMARY_JSON={"artifact_hash_corruption_and_missing_detected":true,"backup_preopen_sha_verified_routines_disabled":true,"cursor_expired_snapshot_required_verified":true,"missed_routines_count":1,"pid_creation_time_lock_reuse_blocked":true,"reboot_distinct_taxonomy_verified":true,"unknown_external_side_effect_no_auto_retry":true,"wal_rollback_interrupted_partial_ok":true}
+test wal_partial_stream_unknown_external_side_effect_backup_cursor_and_reboot ... ok
+test ui_close_runtime_survival_hard_kill_and_pid_reuse_lock_defense ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.86s
+
+   Doc-tests sp13_recovery
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
