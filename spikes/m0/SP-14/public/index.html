@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#17171c" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <title>Skiff SP-14 Cross-Device Client</title>
+  <style>
+    :root { --bg:#17171c; --surf:#1f2028; --accent:#c5c8ed; --text:#ececf4; --muted:#9a9db3; --ok:#7ad9a8; --warn:#f4c56c; --bad:#f08795; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); display:flex; flex-direction:column; min-height:100dvh; }
+    header { padding:10px 14px; background:var(--surf); border-bottom:1px solid #2c2d3a; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:13px; }
+    .badge { padding:2px 8px; border-radius:999px; background:#2b2d3c; color:var(--accent); font-weight:600; }
+    main { flex:1; display:flex; flex-direction:column; padding:12px; gap:10px; max-width:900px; width:100%; margin:0 auto; }
+    .pair-box, .card { background:var(--surf); border:1px solid #2c2d3a; border-radius:10px; padding:10px; }
+    #messages { flex:1; min-height:180px; max-height:38dvh; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
+    .msg-user { align-self:flex-end; background:#2e3148; border:1px solid #494e72; padding:8px 12px; border-radius:12px 12px 2px 12px; max-width:82%; }
+    .msg-agent { align-self:flex-start; max-width:92%; line-height:1.45; border-left:2px solid var(--accent); padding-left:10px; }
+    .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+    input, button, select { font:inherit; border-radius:8px; border:1px solid #35374a; background:#14141a; color:var(--text); padding:8px 10px; }
+    button { background:#2a2d44; border-color:#4b5078; color:var(--accent); cursor:pointer; font-weight:600; }
+    button.danger { border-color:#7a3843; color:var(--bad); }
+    pre { margin:6px 0 0; background:#111116; padding:8px; border-radius:6px; overflow:auto; font-size:12px; max-height:140px; }
+    .composer { position:sticky; bottom:0; background:var(--bg); padding:8px 0 env(safe-area-inset-bottom); display:flex; gap:8px; }
+    .composer input[type=text] { flex:1; min-width:0; }
+  </style>
+</head>
+<body>
+<header>
+  <div><strong>Skiff</strong> <span class="badge" id="netState">Unpaired</span> <span class="badge" id="leaseState">Lease: Observe</span></div>
+  <div class="row">
+    <span id="latencyLabel" style="color:var(--muted)">RTT: -- / ADE: --</span>
+    <span id="workerBadge" class="badge">Worker: --</span>
+  </div>
+</header>
+<main>
+  <section class="pair-box" id="pairSection">
+    <div class="row">
+      <input id="deviceName" type="text" placeholder="Device name (e.g. MacBook / iPhone)" value="Mobile-Web" />
+      <input id="pairCode" type="text" placeholder="One-time pairing code" />
+      <button id="pairBtn" type="button">Pair Device</button>
+    </div>
+  </section>
+  <section class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:6px">
+      <strong>Conversation (Host-Authoritative)</strong>
+      <div class="row">
+        <button id="acquireLeaseBtn" type="button">Acquire Control Lease</button>
+        <button id="pingLatencyBtn" type="button">Measure RTT vs ADE</button>
+      </div>
+    </div>
+    <div id="messages"></div>
+  </section>
+  <section class="card">
+    <div class="row">
+      <strong>Pending Approval:</strong>
+      <span id="approvalText" style="color:var(--muted)">None</span>
+      <button id="approveBtn" type="button" style="display:none">Approve</button>
+      <input id="fileInput" type="file" accept="image/*,.txt,.md,.json" />
+      <button id="uploadBtn" type="button">Upload Artifact</button>
+    </div>
+  </section>
+  <section class="card">
+    <div class="row">
+      <strong>Remote Terminal (Controller Lease)</strong>
+      <input id="termCmd" type="text" placeholder="echo SKIFF_TERM_OK" style="flex:1" />
+      <button id="termSendBtn" type="button">Run</button>
+    </div>
+    <pre id="termOut">(terminal output appears here)</pre>
+  </section>
+  <form class="composer" id="chatForm">
+    <input id="chatInput" type="text" placeholder="Send message or queue offline draft..." />
+    <button type="submit">Send</button>
+  </form>
+</main>
+<script>
+const DRAFT_KEY = "skiff_sp14_offline_drafts";
+const TOKEN_KEY = "skiff_sp14_auth";
+const state = { auth: JSON.parse(localStorage.getItem(TOKEN_KEY) || "null"), cursor: 0, ws: null, isFlushing: false, flushAgain: false, pendingApprovalId: null };
+const $ = (id) => document.getElementById(id);
+
+function loadDrafts() { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || "[]"); } catch { return []; } }
+function saveDrafts(q) { localStorage.setItem(DRAFT_KEY, JSON.stringify(q)); }
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (state.auth?.token) headers["authorization"] = "Bearer " + state.auth.token;
+  if (!(opts.body instanceof FormData) && !(opts.body instanceof ArrayBuffer) && !headers["content-type"] && opts.body) {
+    headers["content-type"] = "application/json";
+  }
+  const r = await fetch(path, Object.assign({}, opts, { headers }));
+  if (r.status === 401) {
+    $("netState").textContent = "Revoked/401";
+    localStorage.removeItem(TOKEN_KEY);
+    state.auth = null;
+  }
+  return r;
+}
+
+function renderMessage(ev) {
+  const box = $("messages");
+  const d = document.createElement("div");
+  d.className = ev.role === "user" ? "msg-user" : "msg-agent";
+  d.textContent = `[${ev.seq}] ${ev.role === "user" ? "You" : "Agent"}: ${ev.text}`;
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+}
+
+async function syncFromCursor() {
+  if (!state.auth) return;
+  const r = await api(`/api/events?since=${state.cursor}`);
+  if (!r.ok) return;
+  const data = await r.json();
+  if (data.snapshot_required) {
+    $("messages").textContent = "";
+    for (const m of data.snapshot.messages) renderMessage(m);
+    state.cursor = data.snapshot.watermark_seq;
+  } else {
+    for (const ev of data.events) {
+      if (ev.seq > state.cursor) {
+        if (ev.kind === "message") renderMessage({ seq: ev.seq, role: ev.role, text: ev.text });
+        else if (ev.kind === "terminal") $("termOut").textContent += ev.text + "\n";
+        else if (ev.kind === "approval_requested") { state.pendingApprovalId = ev.approval_id; $("approvalText").textContent = ev.summary; $("approveBtn").style.display = "inline-block"; }
+        else if (ev.kind === "approval_resolved") { state.pendingApprovalId = null; $("approvalText").textContent = "Resolved: " + ev.decision; $("approveBtn").style.display = "none"; }
+        state.cursor = ev.seq;
+      }
+    }
+  }
+  if (data.controller_device_id) {
+    $("leaseState").textContent = data.controller_device_id === state.auth.device_id ? "Lease: Controller (You)" : `Lease: ${data.controller_device_id}`;
+  }
+  if (data.worker_status) $("workerBadge").textContent = "Worker: " + data.worker_status;
+}
+
+function connectWs() {
+  if (!state.auth) return;
+  if (state.ws) try { state.ws.close(); } catch {}
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(state.auth.token)}&since=${state.cursor}`);
+  state.ws = ws;
+  ws.onopen = () => { $("netState").textContent = "Connected (WSS)"; flushDrafts(); };
+  ws.onmessage = (e) => {
+    try {
+      const ev = JSON.parse(e.data);
+      if (ev.seq && ev.seq > state.cursor) {
+        if (ev.kind === "message") renderMessage(ev);
+        else if (ev.kind === "terminal") $("termOut").textContent += ev.text + "\n";
+        else if (ev.kind === "approval_requested") { state.pendingApprovalId = ev.approval_id; $("approvalText").textContent = ev.summary; $("approveBtn").style.display = "inline-block"; }
+        else if (ev.kind === "approval_resolved") { state.pendingApprovalId = null; $("approvalText").textContent = "Resolved: " + ev.decision; $("approveBtn").style.display = "none"; }
+        else if (ev.kind === "lease_changed") $("leaseState").textContent = ev.controller_device_id === state.auth.device_id ? "Lease: Controller (You)" : `Lease: ${ev.controller_device_id}`;
+        state.cursor = ev.seq;
+      }
+    } catch {}
+  };
+  ws.onclose = () => { $("netState").textContent = "Reconnecting..."; setTimeout(connectWs, 1200); };
+}
+
+async function flushDrafts() {
+  if (!state.auth || state.isFlushing) { state.flushAgain = true; return; }
+  state.isFlushing = true;
+  try {
+    do {
+      state.flushAgain = false;
+      for (const item of loadDrafts()) {
+        const r = await api("/api/commands", { method: "POST", body: JSON.stringify({ command_id: item.command_id, kind: "send_message", payload: item.text }) });
+        if (!r.ok) return;
+        saveDrafts(loadDrafts().filter((x) => x.command_id !== item.command_id));
+      }
+    } while (state.flushAgain);
+  } finally { state.isFlushing = false; }
+}
+
+$("pairBtn").onclick = async () => {
+  const res = await fetch("/api/pair/complete", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ pairing_code: $("pairCode").value.trim(), device_name: $("deviceName").value.trim() || "Client" })
+  });
+  if (!res.ok) { alert("Pairing failed: " + res.status); return; }
+  state.auth = await res.json();
+  localStorage.setItem(TOKEN_KEY, JSON.stringify(state.auth));
+  $("pairSection").style.display = "none";
+  await syncFromCursor();
+  connectWs();
+};
+
+$("acquireLeaseBtn").onclick = async () => {
+  await api("/api/lease/acquire", { method: "POST", body: JSON.stringify({}) });
+  await syncFromCursor();
+};
+
+$("pingLatencyBtn").onclick = async () => {
+  const t0 = performance.now();
+  const r = await api("/api/latency");
+  const rttMs = performance.now() - t0;
+  if (r.ok) {
+    const j = await r.json();
+    $("latencyLabel").textContent = `RTT: ${rttMs.toFixed(1)}ms / ADE: ${(j.ade_proc_us / 1000).toFixed(3)}ms`;
+  }
+};
+
+$("approveBtn").onclick = async () => {
+  if (!state.pendingApprovalId) return;
+  await api("/api/commands", { method: "POST", body: JSON.stringify({ command_id: crypto.randomUUID(), kind: "approve", payload: state.pendingApprovalId }) });
+};
+
+$("uploadBtn").onclick = async () => {
+  const f = $("fileInput").files?.[0];
+  if (!f) return;
+  const buf = await f.arrayBuffer();
+  const r = await api(`/api/artifacts?name=${encodeURIComponent(f.name)}`, { method: "POST", body: buf, headers: { "content-type": "application/octet-stream" } });
+  if (r.ok) {
+    const j = await r.json();
+    $("approvalText").textContent = `Uploaded ${j.name} (${j.size}B, sha=${j.sha256.slice(0,12)}...)`;
+  }
+};
+
+$("termSendBtn").onclick = async () => {
+  const cmd = $("termCmd").value;
+  if (!cmd) return;
+  const r = await api("/api/terminal/input", { method: "POST", body: JSON.stringify({ input: cmd + "\n" }) });
+  if (!r.ok) alert("Terminal rejected (lease held by another device?) HTTP " + r.status);
+  else $("termCmd").value = "";
+};
+
+$("chatForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $("chatInput").value.trim();
+  if (!text) return;
+  $("chatInput").value = "";
+  const id = crypto.randomUUID();
+  const q = loadDrafts();
+  q.push({ command_id: id, text });
+  saveDrafts(q);
+  await flushDrafts();
+};
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden && state.auth) { syncFromCursor(); flushDrafts(); } });
+if (state.auth) { $("pairSection").style.display = "none"; syncFromCursor().then(connectWs); }
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+</script>
+</body>
+</html>

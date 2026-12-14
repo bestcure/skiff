@@ -1,0 +1,15 @@
+{
+  "name": "Skiff Cross-Device Client (SP-14)",
+  "short_name": "Skiff",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#17171c",
+  "theme_color": "#17171c",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

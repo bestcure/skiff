@@ -1,0 +1,1 @@
+{"ade_proc_us":51,"approval_sync_ok":true,"artifact_sha256_cross_client_ok":true,"cursor_snapshot_fallback_ok":true,"device_revocation_immediate_ok":true,"host_restart_persistence_ok":true,"loopback_rtt_ms":2.356,"pairing_and_reuse_401_ok":true,"pty_controller_lease_enforced_ok":true,"wss_streaming_and_dedup_ok":true}
