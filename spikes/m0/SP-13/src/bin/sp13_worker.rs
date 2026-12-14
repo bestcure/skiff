@@ -21,6 +21,7 @@ fn main() {
         let backup_sha = &args[3];
         let target_db = PathBuf::from(&args[4]);
         let lock_path = PathBuf::from(&args[5]);
+        let pages_per_step: i32 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(500);
         let res = restore_from_backup_with_options(
             &backup_db,
             backup_sha,
@@ -28,7 +29,7 @@ fn main() {
             &lock_path,
             None,
             &RestoreOptions {
-                pages_per_step: 1,
+                pages_per_step,
                 hook: RestoreHook::PauseAfterFirstStepForKill,
             },
         );

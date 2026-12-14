@@ -133,13 +133,15 @@ pub fn query_process_state(pid: u32) -> ProcessCheck {
                 "POSIX pid {pid} alive without verified start-time check (Wave 4 Blocked); failing closed"
             ));
         }
-        let errno = *libc::__errno_location();
-        if errno == libc::ESRCH {
-            return ProcessCheck::Dead;
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(code) if code == libc::ESRCH => ProcessCheck::Dead,
+            Some(code) => ProcessCheck::Indeterminate(format!(
+                "POSIX kill({pid}, 0) errno={code}; failing closed"
+            )),
+            None => ProcessCheck::Indeterminate(format!(
+                "POSIX kill({pid}, 0) failed with unknown errno; failing closed"
+            )),
         }
-        ProcessCheck::Indeterminate(format!(
-            "POSIX kill({pid}, 0) errno={errno}; failing closed"
-        ))
     }
     #[cfg(not(unix))]
     {
@@ -433,7 +435,16 @@ pub fn verify_artifacts(
     let mut results = Vec::new();
     for row in rows {
         let (id, expected_sha, rel) = row.map_err(|e| e.to_string())?;
-        let p = artifact_root.join(&rel);
+        let rel_path = Path::new(&rel);
+        if rel_path.is_absolute()
+            || rel_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::Prefix(_)))
+        {
+            results.push((id, "InvalidArtifactPath".to_string()));
+            continue;
+        }
+        let p = artifact_root.join(rel_path);
         let status = match std::fs::read(&p) {
             Ok(bytes) => {
                 if sha256_hex(&bytes) == expected_sha {
@@ -463,6 +474,25 @@ pub fn create_consistent_backup(src_db: &Path, backup_db: &Path) -> Result<Strin
     }
     let bytes = std::fs::read(backup_db).map_err(|e| e.to_string())?;
     Ok(sha256_hex(&bytes))
+}
+
+pub const SQLITE_HOT_JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+
+pub fn has_valid_hot_journal_header(journal_path: &Path) -> bool {
+    let Ok(mut f) = File::open(journal_path) else {
+        return false;
+    };
+    let Ok(meta) = f.metadata() else {
+        return false;
+    };
+    if meta.len() < 512 {
+        return false;
+    }
+    let mut header = [0u8; 8];
+    if f.read_exact(&mut header).is_err() {
+        return false;
+    }
+    header == SQLITE_HOT_JOURNAL_MAGIC
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -678,6 +708,11 @@ pub fn restore_from_backup_with_options(
                 ));
             }
 
+            let pre_backup_target_sha = sha256_hex(
+                &std::fs::read(target_db).map_err(|e| format!("Read pre-backup target failed: {e}"))?,
+            );
+            let journal_path = std::path::PathBuf::from(format!("{}-journal", target_db.display()));
+
             let src_conn =
                 Connection::open_with_flags(&staging, OpenFlags::SQLITE_OPEN_READ_ONLY)
                     .map_err(|e| format!("Open staging read-only failed: {e}"))?;
@@ -685,40 +720,51 @@ pub fn restore_from_backup_with_options(
                 let backup = Backup::new(&src_conn, &mut target_conn)
                     .map_err(|e| format!("Backup init failed: {e}"))?;
                 let pages = options.pages_per_step.max(1);
-                let mut stepped_once = false;
+                let mut hook_triggered = false;
                 loop {
                     let step_res = backup
                         .step(pages)
                         .map_err(|e| format!("Online backup step failed: {e}"))?;
                     match step_res {
-                        StepResult::Done => break,
+                        StepResult::Done => {
+                            if options.hook != RestoreHook::None && !hook_triggered {
+                                return Err(
+                                    "HookInvariantViolated: backup completed before hot journal spilled and target file mutated".into(),
+                                );
+                            }
+                            break;
+                        }
                         StepResult::Busy | StepResult::Locked => {
                             return Err("CheckpointBusy: target locked during backup step".into());
                         }
                         StepResult::More => {
                             let prog = backup.progress();
-                            if !stepped_once && prog.remaining > 0 {
-                                stepped_once = true;
-                                match options.hook {
-                                    RestoreHook::None => {}
-                                    RestoreHook::FailAfterFirstStep => {
-                                        return Err(format!(
-                                            "InjectedRestoreReplacementFailure (remaining_pages={})",
-                                            prog.remaining
-                                        ));
-                                    }
-                                    RestoreHook::PauseAfterFirstStepForKill => {
-                                        let journal_path = std::path::PathBuf::from(format!(
-                                            "{}-journal",
-                                            target_db.display()
-                                        ));
-                                        println!(
-                                            "RESTORE_MID_FLIGHT remaining={} journal_exists={}",
-                                            prog.remaining,
-                                            journal_path.exists()
-                                        );
-                                        let _ = std::io::stdout().flush();
-                                        std::thread::sleep(Duration::from_secs(30));
+                            if !hook_triggered && options.hook != RestoreHook::None && prog.remaining > 0 {
+                                let valid_magic = has_valid_hot_journal_header(&journal_path);
+                                let target_mutated = std::fs::read(target_db)
+                                    .map(|b| sha256_hex(&b) != pre_backup_target_sha)
+                                    .unwrap_or(false);
+                                if valid_magic && target_mutated {
+                                    hook_triggered = true;
+                                    match options.hook {
+                                        RestoreHook::None => {}
+                                        RestoreHook::FailAfterFirstStep => {
+                                            return Err(format!(
+                                                "InjectedRestoreReplacementFailure: hot_journal_magic=d9d505f920a163d7 target_mutated=true remaining_pages={}",
+                                                prog.remaining
+                                            ));
+                                        }
+                                        RestoreHook::PauseAfterFirstStepForKill => {
+                                            let jbytes = std::fs::metadata(&journal_path)
+                                                .map(|m| m.len())
+                                                .unwrap_or(0);
+                                            println!(
+                                                "RESTORE_MID_FLIGHT remaining={} journal_magic=d9d505f920a163d7 journal_bytes={} target_mutated=true",
+                                                prog.remaining, jbytes
+                                            );
+                                            let _ = std::io::stdout().flush();
+                                            std::thread::sleep(Duration::from_secs(30));
+                                        }
                                     }
                                 }
                             }
@@ -751,6 +797,14 @@ pub fn restore_from_backup_with_options(
             return Err(e);
         }
     } else {
+        let orphan_wal = std::path::PathBuf::from(format!("{}-wal", target_db.display()));
+        if orphan_wal.exists() {
+            let _ = std::fs::remove_file(&staging);
+            return Err(format!(
+                "OrphanTargetWalDetected: refusing to publish over absent DB while {} exists",
+                orphan_wal.display()
+            ));
+        }
         #[cfg(windows)]
         {
             let src_w: Vec<u16> = staging.as_os_str().encode_wide().chain(Some(0)).collect();

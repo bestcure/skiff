@@ -1,21 +1,41 @@
 use rusqlite::params;
 use sp13_recovery::{
     acquire_or_recover_lock, create_consistent_backup, current_process_identity,
-    fetch_events_since, open_wal_db, query_process_state, reconcile_after_crash_or_reboot,
-    restore_from_backup, restore_from_backup_with_options, sha256_hex, verify_artifacts,
-    CursorFetchOutcome, LockAcquireOutcome, ProcessCheck, RecoveryAction, RestoreHook,
-    RestoreOptions, RuntimeLockRecord,
+    fetch_events_since, has_valid_hot_journal_header, open_wal_db, query_process_state,
+    reconcile_after_crash_or_reboot, restore_from_backup, restore_from_backup_with_options,
+    sha256_hex, verify_artifacts, CursorFetchOutcome, LockAcquireOutcome, ProcessCheck,
+    RecoveryAction, RestoreHook, RestoreOptions, RuntimeLockRecord,
 };
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-fn temp_case_dir(name: &str) -> PathBuf {
-    let base = std::env::temp_dir().join(format!("skiff-sp13-{}-{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(&base).unwrap();
-    base
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(name: &str) -> Self {
+        let base = std::env::temp_dir().join(format!("skiff-sp13-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        Self(base)
+    }
+
+    fn path(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        for _ in 0..10 {
+            if std::fs::remove_dir_all(&self.0).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn worker_bin_path() -> PathBuf {
@@ -24,7 +44,8 @@ fn worker_bin_path() -> PathBuf {
 
 #[test]
 fn multi_process_ui_close_exclusive_lock_contention_and_pid_reuse_defense() {
-    let dir = temp_case_dir("ui_and_lock");
+    let dir_guard = TempDirGuard::new("ui_and_lock");
+    let dir = dir_guard.path().clone();
     let db_path = dir.join("skiff.sqlite");
     let lock_path = dir.join("runtime.lock");
     let bin = worker_bin_path();
@@ -143,12 +164,14 @@ fn multi_process_ui_close_exclusive_lock_contention_and_pid_reuse_defense() {
 
     let _ = unrelated.kill();
     let _ = unrelated.wait();
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(dir_guard);
+    assert!(!dir.exists(), "temp folder {} must be deleted cleanly", dir.display());
 }
 
 #[test]
 fn real_crash_mid_tx_wal_rollback_single_read_restore_and_reboot() {
-    let dir = temp_case_dir("wal_and_reboot");
+    let dir_guard = TempDirGuard::new("wal_and_reboot");
+    let dir = dir_guard.path().clone();
     let db_path = dir.join("skiff.sqlite");
     let lock_path = dir.join("runtime.lock");
     let art_dir = dir.join("artifacts");
@@ -353,12 +376,14 @@ fn real_crash_mid_tx_wal_rollback_single_read_restore_and_reboot() {
         })
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(dir_guard);
+    assert!(!dir.exists(), "temp folder {} must be deleted cleanly", dir.display());
 }
 
 #[test]
 fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
-    let dir = temp_case_dir("cdx_w3r3_001_wal_restore");
+    let dir_guard = TempDirGuard::new("cdx_w3r3_001_wal_restore");
+    let dir = dir_guard.path().clone();
     let backup_seed = dir.join("backup_seed.sqlite");
     let backup_db = dir.join("backup.sqlite");
     let target_db = dir.join("target.sqlite");
@@ -366,7 +391,10 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
     let art_dir = dir.join("artifacts");
     std::fs::create_dir_all(&art_dir).unwrap();
 
-    // Seed a multi-page backup (>30 pages) so stepped Backup::step(1) spans multiple steps deterministically
+    // Seed a large multi-page backup (3,500 rows x ~4 KiB -> >3,500 pages) so Online Backup overflows
+    // SQLite's default 2,000-KiB pager cache and spills an authentic hot rollback journal on disk.
+    const BACKUP_ROWS: i64 = 3500;
+    const TARGET_ROWS: i64 = 3500;
     {
         let bconn = open_wal_db(&backup_seed).unwrap();
         let ok_art = b"restore-artifact-payload";
@@ -387,11 +415,11 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
             .execute("INSERT OR REPLACE INTO meta VALUES ('db_origin', 'from_backup')", [])
             .unwrap();
         let tx = bconn.unchecked_transaction().unwrap();
-        let big_payload = "B".repeat(2048);
-        for i in 0..80 {
+        let big_payload = "B".repeat(3800);
+        for i in 1..=BACKUP_ROWS {
             tx.execute(
                 "INSERT INTO events VALUES (?1, ?2)",
-                params![i + 1, format!("{{\"i\":{i},\"pad\":\"{big_payload}\"}}")],
+                params![i, format!("{{\"i\":{i},\"pad\":\"{big_payload}\"}}")],
             )
             .unwrap();
         }
@@ -429,7 +457,7 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
         assert!(wlen > 0, "target WAL must contain uncheckpointed frames (len={wlen})");
     };
 
-    // Seed target_db cleanly, checkpoint it, then plant uncheckpointed WAL commits via killed writer
+    // Seed target_db with 3,500 large rows (seq 10_001..=13_500), checkpoint cleanly, then plant uncheckpointed WAL commits
     {
         let tconn = open_wal_db(&target_db).unwrap();
         tconn
@@ -438,6 +466,16 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
         tconn
             .execute("INSERT OR REPLACE INTO meta VALUES ('db_origin', 'old_main_ckpt')", [])
             .unwrap();
+        let tx = tconn.unchecked_transaction().unwrap();
+        let old_pad = "O".repeat(3800);
+        for i in 1..=TARGET_ROWS {
+            tx.execute(
+                "INSERT INTO events VALUES (?1, ?2)",
+                params![10_000 + i, format!("{{\"old\":{i},\"pad\":\"{old_pad}\"}}")],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
         tconn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
     }
     seed_uncheckpointed_wal("wal_only_secret", "committed-in-wal-only", 1000, 40);
@@ -450,11 +488,18 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
             .query_row("SELECT v FROM meta WHERE k='wal_only_secret'", [], |r| r.get(0))
             .unwrap_or_else(|e| panic!("{label}: lost wal_only_secret: {e}"));
         assert_eq!(secret, "committed-in-wal-only", "{label}: wrong wal_only_secret");
-        let cnt: usize = c
+        let wal_cnt: usize = c
             .query_row("SELECT COUNT(*) FROM message_parts WHERE part_id LIKE 'wal-part-%'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(cnt, 40, "{label}: lost uncheckpointed WAL message_parts rows ({cnt})");
-        // Verify backup data did NOT partially leak into old DB
+        assert_eq!(wal_cnt, 40, "{label}: lost uncheckpointed WAL message_parts rows ({wal_cnt})");
+        let old_main_cnt: i64 = c
+            .query_row("SELECT COUNT(*) FROM events WHERE seq >= 10001", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(old_main_cnt, TARGET_ROWS, "{label}: lost old main event rows ({old_main_cnt})");
+        let leaked_backup_cnt: i64 = c
+            .query_row("SELECT COUNT(*) FROM events WHERE seq < 10000", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leaked_backup_cnt, 0, "{label}: backup rows leaked into target ({leaked_backup_cnt})");
         let origin: String = c
             .query_row("SELECT v FROM meta WHERE k='db_origin'", [], |r| r.get(0))
             .unwrap();
@@ -491,7 +536,7 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
     }
     assert_old_wal_state_intact("after CheckpointBusy");
 
-    // 3. Artifact corruption detected BEFORE touching target DB
+    // 3a. Artifact corruption, missing artifact, path traversal, and invalid staged DB bytes abort BEFORE touching target DB
     std::fs::write(art_dir.join("ok.bin"), b"CORRUPTED-ARTIFACT").unwrap();
     let err_art = restore_from_backup_with_options(
         &backup_db,
@@ -503,8 +548,39 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
     )
     .expect_err("corrupt artifact must abort restore before modifying target");
     assert!(err_art.contains("ArtifactIntegrityFailure"), "got {err_art}");
+
+    std::fs::remove_file(art_dir.join("ok.bin")).unwrap();
+    let err_missing_art = restore_from_backup_with_options(
+        &backup_db,
+        &backup_sha,
+        &target_db,
+        &runtime_lock,
+        Some(&art_dir),
+        &RestoreOptions::default(),
+    )
+    .expect_err("missing artifact must abort restore before modifying target");
+    assert!(err_missing_art.contains("MissingArtifact"), "got {err_missing_art}");
     std::fs::write(art_dir.join("ok.bin"), b"restore-artifact-payload").unwrap();
-    assert_old_wal_state_intact("after ArtifactIntegrityFailure");
+
+    // 3b. Corrupt non-SQLite backup bytes paired with a matching SHA-256 fails staging integrity check before touching target
+    let garbage_backup = dir.join("garbage_backup.sqlite");
+    let garbage_bytes = b"NOT_A_VALID_SQLITE_HEADER_OR_DATABASE".repeat(64);
+    std::fs::write(&garbage_backup, &garbage_bytes).unwrap();
+    let garbage_sha = sha256_hex(&garbage_bytes);
+    let err_staged_ic = restore_from_backup(&garbage_backup, &garbage_sha, &target_db, &runtime_lock)
+        .expect_err("corrupt staged SQLite bytes must fail pre-flight check");
+    assert!(!err_staged_ic.is_empty());
+
+    // 3c. Verify verify_artifacts rejects parent traversal (`..`) as InvalidArtifactPath (`CLD-W3R4-006`)
+    {
+        let pconn = open_wal_db(&dir.join("path_check.sqlite")).unwrap();
+        pconn
+            .execute("INSERT INTO artifacts VALUES ('art-trav', '0', '../outside.txt')", [])
+            .unwrap();
+        let trav_res = verify_artifacts(&pconn, &art_dir).unwrap();
+        assert!(trav_res.contains(&("art-trav".into(), "InvalidArtifactPath".into())));
+    }
+    assert_old_wal_state_intact("after pre-flight Artifact & Staging rejections");
 
     // 4a. Read-only target DB replacement blocked -> preserves prior uncheckpointed WAL data
     seed_uncheckpointed_wal("wal_only_secret", "committed-in-wal-only", 1000, 40);
@@ -522,7 +598,7 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
     }
     assert_old_wal_state_intact("after read-only target failure");
 
-    // 4b. Injected mid-publication failure (after Backup::step(1) writes partial pages while remaining > 0)
+    // 4b. Injected mid-publication failure AFTER hot journal spills & target DB bytes start changing (`CLD-W3R4-001`)
     seed_uncheckpointed_wal("wal_only_secret", "committed-in-wal-only", 1000, 40);
     let err_fail = restore_from_backup_with_options(
         &backup_db,
@@ -531,16 +607,22 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
         &runtime_lock,
         Some(&art_dir),
         &RestoreOptions {
-            pages_per_step: 1,
+            pages_per_step: 600,
             hook: RestoreHook::FailAfterFirstStep,
         },
     )
-    .expect_err("FailAfterFirstStep must fail restore mid-flight");
-    assert!(err_fail.contains("InjectedRestoreReplacementFailure"), "got {err_fail}");
-    assert_old_wal_state_intact("after InjectedRestoreReplacementFailure rollback");
+    .expect_err("FailAfterFirstStep must fail mid-flight after hot journal spill");
+    assert!(
+        err_fail.contains("InjectedRestoreReplacementFailure")
+            && err_fail.contains("hot_journal_magic=d9d505f920a163d7")
+            && err_fail.contains("target_mutated=true"),
+        "expected hot journal magic + target mutation proof, got {err_fail}"
+    );
+    assert_old_wal_state_intact("after InjectedRestoreReplacementFailure hot-journal rollback");
 
-    // 5. Mid-restore HARD PROCESS KILL (`sp13_worker --crash-mid-restore`) while Backup::step(1) is mid-flight
+    // 5. Mid-restore HARD PROCESS KILL (`sp13_worker --crash-mid-restore`) AFTER hot journal + target mutation
     seed_uncheckpointed_wal("wal_before_kill", "survived-kill-wal", 1000, 40);
+    let pre_kill_main_sha = sha256_hex(&std::fs::read(&target_db).unwrap());
     let mut killer = Command::new(worker_bin_path())
         .args([
             "--crash-mid-restore",
@@ -548,6 +630,7 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
             &backup_sha,
             target_db.to_str().unwrap(),
             runtime_lock.to_str().unwrap(),
+            "600",
         ])
         .stdout(Stdio::piped())
         .spawn()
@@ -556,14 +639,35 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
     let mut k_line = String::new();
     k_reader.read_line(&mut k_line).unwrap();
     assert!(
-        k_line.contains("RESTORE_MID_FLIGHT") && k_line.contains("journal_exists=true"),
+        k_line.contains("RESTORE_MID_FLIGHT")
+            && k_line.contains("journal_magic=d9d505f920a163d7")
+            && k_line.contains("target_mutated=true"),
         "expected mid-flight hot rollback journal signal, got: {k_line}"
     );
+
+    // Independently verify from test process BEFORE hard kill that -journal has valid magic AND target_db mutated on disk
+    let journal_path = PathBuf::from(format!("{}-journal", target_db.display()));
+    assert!(
+        has_valid_hot_journal_header(&journal_path),
+        "hot journal magic must be on disk before hard kill"
+    );
+    let mid_flight_sha = sha256_hex(&std::fs::read(&target_db).unwrap());
+    assert_ne!(
+        mid_flight_sha, pre_kill_main_sha,
+        "target_db bytes must already differ on disk during mid-flight backup"
+    );
+
     killer.kill().unwrap();
     killer.wait().unwrap();
 
-    // Hot rollback journal restores 100% of prior committed data on next open
-    assert_old_wal_state_intact("after --crash-mid-restore hard kill");
+    // Confirm hot rollback journal remains intact on disk immediately post-kill
+    assert!(
+        has_valid_hot_journal_header(&journal_path),
+        "hot journal must persist immediately after process kill"
+    );
+
+    // Reopen target_db -> SQLite automatically replays hot rollback journal -> 100% old WAL + main data intact
+    assert_old_wal_state_intact("after --crash-mid-restore hot-journal rollback");
     {
         let c = open_wal_db(&target_db).unwrap();
         let kmarker: String = c
@@ -579,7 +683,10 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
         &target_db,
         &runtime_lock,
         Some(&art_dir),
-        &RestoreOptions::default(),
+        &RestoreOptions {
+            pages_per_step: 600,
+            hook: RestoreHook::None,
+        },
     )
     .expect("retry restore after hard kill must recover lock & succeed");
 
@@ -596,8 +703,8 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
         .query_row("SELECT COUNT(*) FROM meta WHERE k='wal_only_secret'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(old_secret_cnt, 0);
-    let ev_cnt: usize = final_conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0)).unwrap();
-    assert_eq!(ev_cnt, 80);
+    let ev_cnt: i64 = final_conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0)).unwrap();
+    assert_eq!(ev_cnt, BACKUP_ROWS);
     let (r_en, r_conf): (i64, i64) = final_conn
         .query_row(
             "SELECT enabled, requires_user_confirmation FROM routines WHERE routine_id='rout-backup'",
@@ -628,11 +735,12 @@ fn uncheckpointed_wal_restore_safety_contention_busy_failure_kill_and_retry() {
             "checkpoint_busy_rejected_wal_intact": true,
             "artifact_failure_pre_abort_ok": true,
             "readonly_target_failure_wal_intact": true,
-            "mid_backup_fail_after_step_wal_intact": true,
-            "crash_mid_restore_hard_kill_hot_journal_intact": true,
+            "mid_backup_fail_after_hot_journal_spill_wal_intact": true,
+            "crash_mid_restore_hard_kill_hot_journal_magic_and_mutation_verified": true,
             "retry_restore_ok_and_staging_cleaned": true
         })
     );
 
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(dir_guard);
+    assert!(!dir.exists(), "temp folder {} must be deleted cleanly", dir.display());
 }
