@@ -231,6 +231,58 @@ fn job_fail_closed_exited_parent_grandchild_cleanup_and_natural_exit() {
     mgr.remove_pane(&pane).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn manager_drop_terminates_live_shell_and_grandchild() {
+    let tmp_dir = std::env::temp_dir().join(format!("skiff_sp04_drop_win_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let pid_file = tmp_dir.join("gc_drop.pid");
+
+    let gc_pid: u32;
+    {
+        let mgr = PtyHostManager::new(32 * 1024);
+        let ps_cmd = format!(
+            "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-Command','Start-Sleep -Seconds 30') -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{}', [string]$p.Id); Write-Output (('GC_DROP_' + 'READY=')+$p.Id)",
+            pid_file.display().to_string().replace('\'', "''")
+        );
+        let pane = mgr
+            .spawn_pane("powershell.exe", &["-NoLogo", "-NoProfile"], None, 80, 24, &[], "c")
+            .unwrap();
+        mgr.wait_for_output_containing(&pane, "PS ", Duration::from_secs(12))
+            .unwrap();
+        mgr.write_input(&pane, "c", format!("{}\r\n", ps_cmd).as_bytes()).unwrap();
+        mgr.wait_for_output_containing(&pane, "GC_DROP_READY=", Duration::from_secs(12))
+            .unwrap();
+        gc_pid = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+
+        let before_drop = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &format!("if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}", gc_pid)])
+            .output()
+            .unwrap();
+        assert!(before_drop.status.success(), "grandchild must be alive before dropping PtyHostManager");
+        // Drop mgr WITHOUT calling kill_pane or remove_pane
+    }
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    loop {
+        let after_drop = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &format!("if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}", gc_pid)])
+            .output()
+            .unwrap();
+        if after_drop.status.success() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "dropping PtyHostManager left live shell grandchild PID {} running",
+            gc_pid
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
 #[cfg(unix)]
 mod posix_pty_tests {
     use super::*;
@@ -338,6 +390,14 @@ mod posix_pty_tests {
             PosixProcessGroup::from_child_pid(0).is_err(),
             "PID 0 MUST fail process group tracking"
         );
+        let mut quick = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let dead_pid = quick.id();
+        let _ = quick.wait();
+        assert!(
+            PosixProcessGroup::from_child_pid(dead_pid).is_err(),
+            "dead/reaped PID {} MUST fail closed instead of falling back on ESRCH",
+            dead_pid
+        );
 
         let mgr = PtyHostManager::new(32 * 1024);
 
@@ -427,5 +487,54 @@ mod posix_pty_tests {
         }
         let _ = std::fs::remove_dir_all(&tmp_dir);
         mgr.remove_pane(&pane).unwrap();
+    }
+
+    #[test]
+    fn posix_manager_drop_terminates_live_shell_and_grandchild() {
+        let tmp_dir = std::env::temp_dir().join(format!("skiff_sp04_drop_unix_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let pid_file = tmp_dir.join("gc_drop.pid");
+
+        let gc_pid: i32;
+        {
+            let mgr = PtyHostManager::new(32 * 1024);
+            let pane = mgr
+                .spawn_pane("/bin/sh", &[], None, 80, 24, &[], "c")
+                .unwrap();
+            let cmd = format!(
+                "sleep 30 >/dev/null 2>&1 & GC=$!; echo \"$GC\" > '{}'; printf 'GC_DROP_%s=%s\\n' 'READY' \"$GC\"\n",
+                pid_file.display()
+            );
+            mgr.write_input(&pane, "c", cmd.as_bytes()).unwrap();
+            mgr.wait_for_output_containing(&pane, "GC_DROP_READY=", Duration::from_secs(10))
+                .unwrap();
+            gc_pid = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+
+            let before_drop = Command::new("/bin/kill")
+                .args(["-0", &gc_pid.to_string()])
+                .status()
+                .unwrap();
+            assert!(before_drop.success(), "grandchild must be alive before dropping PtyHostManager");
+            // Drop mgr WITHOUT calling kill_pane
+        }
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let still_alive = Command::new("/bin/kill")
+                .args(["-0", &gc_pid.to_string()])
+                .status()
+                .unwrap();
+            if !still_alive.success() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "dropping PtyHostManager left live Unix grandchild PID {} running",
+                gc_pid
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

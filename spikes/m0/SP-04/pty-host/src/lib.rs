@@ -258,16 +258,6 @@ impl PosixProcessGroup {
             let pgid = unsafe { libc::getpgid(pid) };
             if pgid < 0 {
                 let err = std::io::Error::last_os_error();
-                if err.raw_os_error() == Some(libc::ESRCH) {
-                    // Process already exited/reaped before pgid query; safe to fall back
-                    // only if we never target our own process group.
-                    if pid != own_pgid {
-                        return Ok(Self {
-                            pgid: pid as i32,
-                            terminated: false,
-                        });
-                    }
-                }
                 return Err(format!("getpgid({}) failed: {}", child_pid, err));
             }
             if pgid > 1 && pgid != own_pgid {
@@ -656,5 +646,31 @@ impl PtyHostManager {
 
     pub fn pane_count(&self) -> usize {
         self.panes.lock().unwrap().len()
+    }
+}
+
+impl Drop for PtyHostManager {
+    fn drop(&mut self) {
+        let entries: Vec<(String, Arc<Mutex<PaneState>>)> = {
+            let mut map = self.panes.lock().unwrap_or_else(|e| e.into_inner());
+            map.drain().collect()
+        };
+        for (_id, pane) in entries {
+            if let Ok(mut st) = pane.lock() {
+                #[cfg(windows)]
+                drop(st.job.take());
+                #[cfg(unix)]
+                if let Some(mut pg) = st.pg.take() {
+                    pg.terminate_all();
+                }
+                if !st.exited {
+                    if let Ok(None) = st.child.try_wait() {
+                        let _ = st.child.kill();
+                    }
+                    let _ = st.child.wait();
+                    st.exited = true;
+                }
+            }
+        }
     }
 }
