@@ -42,8 +42,8 @@ Skiff is designed around nine core architectural principles ([`SKIFF_FINAL_DESIG
 - `develop`: Integration branch aligned with `main`
 - `spike/m0-wave1`: Wave 0–1 PoC spikes (`SP-01`, `SP-02`, `SP-03`, `SP-05`) and archived orchestration reports
 - `spike/m0-wave2`: Wave 2 PoC spikes (`SP-04`, `SP-08`, `SP-09`, `SP-10`, `SP-11`) and `ADR-005`..`ADR-009` (`Proposed`)
-- `spike/m0-wave3`: `SP-08` Security Probe, minimal `gix` comparison Probe, Wave 3 (`SP-06`, `SP-07`, `SP-12`, `SP-13` R5) and `ADR-010`..`ADR-013` (`Proposed`)
-- `spike/m0-wave4`: `SP-14` Cross-Device Windows harness (bounded WS backpressure & R4 closure), MacBook/iPhone verification automation kit (`spikes/m0/SP-14/kit/`), and `ADR-014` (`Proposed`)
+- `spike/m0-wave3`: `SP-08` Security Probe, minimal `gix` comparison Probe, Wave 3 (`SP-06`, `SP-07`, `SP-12`, `SP-13` R6) and `ADR-010`..`ADR-013` (`Proposed`)
+- `spike/m0-wave4`: `SP-14` Cross-Device Windows harness (R5 Option A remediation), MacBook/iPhone verification automation kit (`spikes/m0/SP-14/kit/`), and `ADR-014` (`Proposed`)
 
 ## Platform & Verification Status
 
@@ -51,8 +51,8 @@ Skiff is designed around nine core architectural principles ([`SKIFF_FINAL_DESIG
 |---|---|---|
 | **M0 Wave 1 (`SP-01`, `SP-02`, `SP-03`, `SP-05`)** | **Conditionally Closed (Windows Scope)** | See [`DEC-002`](docs/decisions/DEC-002-wave1-conditional-closure.md); `POSIX` stubs unverified |
 | **M0 Wave 2 (`SP-04`, `SP-08`, `SP-09`, `SP-10`, `SP-11`)** | **Conditionally Accepted except `SP-08` (`DEC-003`)** | [`DEC-003`](docs/decisions/DEC-003-wave2-conditional-closure.md): `SP-08` stays **`REWORK_REQUIRED`**, real-agent `L2`/`L3` = `Not Verified` |
-| **M0 Wave 3 (`SP-06`, `SP-07` Emul, `SP-12`, Probes, `SP-13` R5)** | **Wave 3 Conditionally Accepted / `SP-13` R5 `REWORK_REQUIRED`** | [`DEC-004`](docs/decisions/DEC-004-wave3-disposition.md): `gix` + CLI primary candidate; `SP-13` R5 (`ef1e1e9`): Claude `PASS_WITH_CONSTRAINTS`, Codex `REWORK_REQUIRED` (`CDX-W3R5-001` `has_root()`, `CDX-W3R5-002` post-kill SHA) |
-| **M0 Wave 4 (`SP-14` R4, MacBook, iPhone, Tailscale)** | **`REWORK_REQUIRED` / Physical Hardware `Blocked`** | `spike/m0-wave4` (`022fe51`): Standalone UTF-8 kit (`SP14_KIT_SANITIZER_ALL_PASS`) & `4/4` Release pass (`0` warnings), but R4 single-pass audit (`REWORK_REQUIRED`/`FAIL_BLOCKING_FOUND`) flagged `>64` backlog replay overflow (`CDX-W4R4-002`/`CLD-W4R4-001`), watch guard race (`CDX-W4R4-001`), & launcher `-DataDir` safety (`CDX-W4R4-003`/`004`); see [`STATUS.md`](.orchestration/STATUS.md) & [runbook](docs/verification/macos-platform-repro.md) |
+| **M0 Wave 3 (`SP-06`, `SP-07` Emul, `SP-12`, Probes, `SP-13` R6)** | **Wave 3 Conditionally Accepted / `SP-13` R6 `REWORK_REQUIRED`** | [`DEC-004`](docs/decisions/DEC-004-wave3-disposition.md): `gix` + CLI primary candidate; `SP-13` R6 (`99f01f2`): `CDX-W3R5-001..003` closed (Codex `APPROVE_SP13_WINDOWS`), Claude `FAIL_BLOCKING_FOUND` on new `CLD-W3R6-001` orphan `-journal` replay |
+| **M0 Wave 4 (`SP-14` R5, MacBook, iPhone, Tailscale)** | **Option A Complete (`REWORK_REQUIRED`) / Hardware `Blocked`** | `spike/m0-wave4` (`52bce20`): Claude `PASS_WITH_CONSTRAINTS` (`10x` `5/5` Release, `SP14_KIT_SANITIZER_ALL_PASS`, `SP14_WINDOWS_LAUNCHER_ALL_PASS`), Codex `REWORK_REQUIRED` (`CDX-W4R5-001` concurrent broadcast ordering); see [`STATUS.md`](.orchestration/STATUS.md) & [runbook](docs/verification/macos-platform-repro.md) |
 
 ---
 
