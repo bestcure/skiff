@@ -1,7 +1,7 @@
 # MacBook Wave 4 Integration Runbook (`SP-01..SP-14`)
 
-> **Estimated Total Time**: **~55–75 min** (Active hands-on interaction: **~20–25 min**; automated build/test: **~35–50 min**).
-> **Output Location**: All sanitized artifacts collect **outside the repository** at `${TMPDIR:-/tmp}/skiff-wave4-macbook-results/` (override with `OUT_DIR=...`).
+> **Estimated Total Time**: **~55–75 min** for a full run (selective re-runs with `--failed-only` / `--spike` take **~5–15 min** reusing `CARGO_TARGET_DIR`).
+> **Output Location**: Each run creates a non-overwriting folder at `${TMPDIR:-/tmp}/skiff-wave4-macbook-results/run-<UTC>-<PID>/` (`latest.txt` tracks the latest run; override with `OUT_DIR=...`).
 > **Policy Reminder**: Do **NOT** pass real Tailscale hostnames/IPs, OS usernames, or local certificates into Git commits.
 
 ---
@@ -44,23 +44,36 @@ powershell -ExecutionPolicy Bypass -File .\spikes\m0\SP-14\kit\start-windows-hos
 ```
 Record the printed **Cert SHA-256 Pin** and **One-Time Pairing Codes #1–#4**.
 
-### Step B — Clone/Pull & Run Automated MacBook Suite (`MacBook Terminal`, ~25–45 min)
-On your MacBook:
+### Step B — Pull Updates & Run Automated MacBook Suite
+
+If you already cloned earlier, pull all updated spike branches (no re-clone required; re-running also preserves any existing paired device on the Windows Host):
 
 ```bash
-git clone https://github.com/bestcure/skiff.git && cd skiff
 git fetch origin spike/m0-wave1 spike/m0-wave2 spike/m0-wave3 spike/m0-wave4
-git checkout spike/m0-wave4
+git checkout spike/m0-wave4 && git pull --ff-only origin spike/m0-wave4
 chmod +x ./spikes/m0/SP-14/kit/run-macbook-wave4.sh ./spikes/m0/SP-14/kit/sanitize_log.py
 
+# Recommended targeted rerun of the 7 previously failed macOS items (reuses CARGO_TARGET_DIR):
+./spikes/m0/SP-14/kit/run-macbook-wave4.sh --spike sp01,sp02,sp04,sp05,sp09,sp12,sp13
+
+# Or automatically rerun only steps that failed in the previous run:
+./spikes/m0/SP-14/kit/run-macbook-wave4.sh --failed-only
+
+# Or run full suite + live SP-14 HTTPS probe (use a fresh unused pairing code; never resets already-paired devices):
 SKIFF_HOST_URL="https://<WINDOWS_TAILNET_OR_LAN_IP>:8443" \
-SKIFF_PAIRING_CODE="<PAIRING_CODE_1>" \
+SKIFF_PAIRING_CODE="<PAIRING_CODE>" \
 SKIFF_CERT_SHA256="<DISPOSABLE_CERT_SHA256_PIN>" \
-./spikes/m0/SP-14/kit/run-macbook-wave4.sh
+./spikes/m0/SP-14/kit/run-macbook-wave4.sh --all
+
+# Live probe only:
+SKIFF_HOST_URL="https://<WINDOWS_TAILNET_OR_LAN_IP>:8443" \
+SKIFF_PAIRING_CODE="<PAIRING_CODE>" \
+SKIFF_CERT_SHA256="<DISPOSABLE_CERT_SHA256_PIN>" \
+./spikes/m0/SP-14/kit/run-macbook-wave4.sh --live-probe-only
 ```
 
-Sanitized results collect in `${TMPDIR:-/tmp}/skiff-wave4-macbook-results/`:
-- `00-prereqs.txt`, `00-summary.json`, `01-tailscale-mode.json`, `02-matrix.txt`, `sp01..sp13*.log`, `03-sp14-cross-device.json`
+Sanitized results collect in `${TMPDIR:-/tmp}/skiff-wave4-macbook-results/run-<UTC>-<PID>/` without overwriting prior runs:
+- `00-prereqs.txt`, `00-summary.json`, `01-tailscale-mode.json`, `02-matrix.txt`, `02-matrix.json`, `sp01..sp13*.log`, `03-sp14-cross-device.json`
 
 ### Step C — Interactive MacBook & Physical iPhone Checks (~15 min)
 1. Open `https://<WINDOWS_TAILNET_OR_LAN_IP>:8443` in MacBook browser, pair with **Code #2**, verify live streaming, **Acquire Control Lease** (`echo MAC_LEASE_OK` succeeds while unpaired/observe peer gets `403`), **RTT vs ADE** split, and browser close -> reopen session continuity.

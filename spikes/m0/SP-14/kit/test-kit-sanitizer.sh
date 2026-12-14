@@ -116,6 +116,73 @@ RC_FAIL=$?
 set -e
 test "$RC_FAIL" -eq 42
 grep -q 'RESULT=fail_probe FAIL exit=42' "$OUT_DIR/02-matrix.txt"
+grep -q 'failure_kind=TEST_FAIL' "$OUT_DIR/02-matrix.txt"
 grep -q '실패_한국어_로그' "$OUT_DIR/fail_probe.log"
+
+echo "6. Testing failure_kind classification (COMPILE_FAIL vs TEST_FAIL vs ENV_FAIL) and non-overwriting --failed-only / --live-probe-only..."
+cat > "$TMP_TEST_DIR/run_classify_probe.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+RUN_SCRIPT="$1"
+OUT_DIR="$2"
+REPO_ROOT="$3"
+KIT_DIR="$(dirname "$RUN_SCRIPT")"
+SANITIZER="$KIT_DIR/sanitize_log.py"
+TEMP_STAGE="$OUT_DIR/stage"
+mkdir -p "$TEMP_STAGE"
+USER_RAW="u"
+HOST_NAME_RAW="h"
+source <(sed -n '/^sanitize_stream()/,/^}/p; /^run_logged()/,/^}/p' "$RUN_SCRIPT")
+set +e
+run_logged compile_probe "$REPO_ROOT" bash -c 'echo "error[E0425]: cannot find function"; exit 101'
+run_logged env_probe "$REPO_ROOT" bash -c 'echo "[ERR_PNPM_IGNORED_BUILDS] esbuild"; exit 1'
+run_logged pass_probe "$REPO_ROOT" bash -c 'echo "test result: ok. 5 passed; 0 failed; 1 ignored; finished"'
+set -e
+EOF
+bash "$TMP_TEST_DIR/run_classify_probe.sh" "$RUN_SCRIPT" "$OUT_DIR" "$SCRIPT_DIR"
+grep -q 'RESULT=compile_probe FAIL exit=101 .*failure_kind=COMPILE_FAIL' "$OUT_DIR/02-matrix.txt"
+grep -q 'RESULT=env_probe FAIL exit=1 .*failure_kind=ENV_FAIL' "$OUT_DIR/02-matrix.txt"
+grep -q 'RESULT=pass_probe PASS passed=5 failed=0 skipped=1 failure_kind=NONE' "$OUT_DIR/02-matrix.txt"
+
+# Verify --help exits 0 and documents selective flags
+bash "$RUN_SCRIPT" --help | grep -q -- '--failed-only'
+bash "$RUN_SCRIPT" --help | grep -q -- '--spike'
+bash "$RUN_SCRIPT" --help | grep -q -- '--live-probe-only'
+
+# Verify --live-probe-only skips cleanly without live env vars and does not overwrite prior OUT_DIR
+LIVE_OUT="$TMP_TEST_DIR/live-only-out"
+mkdir -p "$LIVE_OUT"
+OUT_DIR="$LIVE_OUT" SKIFF_HOST_URL="" SKIFF_PAIRING_CODE="" SKIFF_CERT_SHA256="" \
+  bash "$RUN_SCRIPT" --live-probe-only >"$TMP_TEST_DIR/live_only.stdout"
+grep -q 'SKIPPED_LIVE_HOST' "$LIVE_OUT/03-sp14-cross-device.txt"
+
+# Verify --failed-only discovers failing steps from --from-dir WITHOUT modifying --from-dir
+SEED_DIR="$TMP_TEST_DIR/seed-prev-run"
+mkdir -p "$SEED_DIR"
+cat > "$SEED_DIR/02-matrix.txt" <<'EOF'
+RESULT=sp01-posix PASS passed=8 failed=0 skipped=0 failure_kind=NONE
+RESULT=sp08-security-posix FAIL exit=101 passed=2 failed=0 skipped=0 failure_kind=NONE
+EOF
+SEED_HASH_BEFORE="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SEED_DIR/02-matrix.txt")"
+RERUN_BASE="$TMP_TEST_DIR/rerun-base"
+mkdir -p "$RERUN_BASE"
+# Verify canonical step mapping rejects unknown spike names cleanly
+set +e
+OUT_BASE="$RERUN_BASE" bash "$RUN_SCRIPT" --spike bogus_spike >/dev/null 2>"$TMP_TEST_DIR/bad_spike.err"
+BAD_SPIKE_RC=$?
+set -e
+test "$BAD_SPIKE_RC" -eq 2
+grep -q 'unknown spike identifier' "$TMP_TEST_DIR/bad_spike.err"
+
+# Verify --failed-only reads SEED_DIR and leaves SEED_DIR completely untouched (uses empty env OUT_DIR so timestamped run-* folder is created)
+unset OUT_DIR
+OUT_BASE="$RERUN_BASE" bash "$RUN_SCRIPT" --dry-run --failed-only --from-dir "$SEED_DIR" >"$TMP_TEST_DIR/failed_only.stdout"
+SEED_HASH_AFTER="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SEED_DIR/02-matrix.txt")"
+test "$SEED_HASH_BEFORE" = "$SEED_HASH_AFTER"
+test -s "$RERUN_BASE/latest.txt"
+LATEST_RUN_DIR="$(cat "$RERUN_BASE/latest.txt")"
+test -f "$LATEST_RUN_DIR/02-matrix.txt"
+grep -q 'Running sp08-security-posix' "$TMP_TEST_DIR/failed_only.stdout"
+! grep -q 'Running sp01-posix' "$TMP_TEST_DIR/failed_only.stdout"
 
 echo "SP14_KIT_SANITIZER_ALL_PASS"
