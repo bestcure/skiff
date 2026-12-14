@@ -88,6 +88,7 @@ impl BackupStoreLock {
                     .write(true)
                     .truncate(false)
                     .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW)
                     .open(&lock_path)
                 {
                     Ok(f) => f,
@@ -96,6 +97,12 @@ impl BackupStoreLock {
                         return Err(e);
                     }
                 };
+
+                if unsafe { libc::fchmod(opened.as_raw_fd(), 0o600) } != 0 {
+                    let err = std::io::Error::last_os_error();
+                    remove_in_process();
+                    return Err(err);
+                }
 
                 let rc = unsafe { libc::flock(opened.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
                 if rc != 0 {
@@ -199,6 +206,20 @@ struct DbWriteLock {
 
 impl DbWriteLock {
     fn acquire(db_path: &Path) -> Result<Self, sqlx::Error> {
+        // CDX-MAC-001: Reject symlink leaf aliases (both existing targets and dangling links)
+        // before deriving `.writelock` or opening SQLite so two paths never lock distinct `.writelock`
+        // files while mutating the same backing database.
+        if let Ok(meta) = std::fs::symlink_metadata(db_path) {
+            if meta.file_type().is_symlink() {
+                return Err(sqlx::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "database path '{}' must not be a symlink leaf alias",
+                        db_path.display()
+                    ),
+                )));
+            }
+        }
         if let Some(parent) = db_path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(sqlx::Error::Io)?;
@@ -278,6 +299,7 @@ impl DbWriteLock {
                     .write(true)
                     .truncate(false)
                     .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW)
                     .open(&lock_path)
                 {
                     Ok(f) => f,
@@ -286,6 +308,12 @@ impl DbWriteLock {
                         return Err(sqlx::Error::Io(e));
                     }
                 };
+
+                if unsafe { libc::fchmod(opened.as_raw_fd(), 0o600) } != 0 {
+                    let err = std::io::Error::last_os_error();
+                    remove_in_process();
+                    return Err(sqlx::Error::Io(err));
+                }
 
                 let rc = unsafe { libc::flock(opened.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
                 if rc != 0 {

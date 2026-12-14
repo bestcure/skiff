@@ -1166,3 +1166,58 @@ async fn unix_db_write_lock_blocks_symlink_alias_even_before_db_exists() {
     let store2 = PersistenceStore::open(&db_via_real, 2).await.unwrap();
     drop(store2);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unix_rejects_db_leaf_symlink_and_enforces_lock_nofollow_and_0600() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real_db = dir.path().join("real.db");
+    let leaf_alias = dir.path().join("alias.db");
+
+    // 1. Existing DB + leaf symlink must be rejected before creating a second `.writelock`
+    let store = PersistenceStore::open(&real_db, 2).await.unwrap();
+    std::os::unix::fs::symlink(&real_db, &leaf_alias).unwrap();
+    assert!(
+        PersistenceStore::open(&leaf_alias, 2).await.is_err(),
+        "leaf symlink to existing DB must be rejected fail-closed"
+    );
+    drop(store);
+
+    // 2. Dangling leaf symlink must also be rejected
+    let dangling_alias = dir.path().join("dangling.db");
+    std::os::unix::fs::symlink(dir.path().join("nonexistent_real.db"), &dangling_alias).unwrap();
+    assert!(
+        PersistenceStore::open(&dangling_alias, 2).await.is_err(),
+        "dangling leaf symlink must be rejected fail-closed"
+    );
+
+    // 3. Preexisting permissive 0o644 lock file must be tightened to 0o600 via fchmod
+    let perm_db = dir.path().join("perm.db");
+    let perm_writelock = dir.path().join("perm.db.writelock");
+    std::fs::write(&perm_writelock, b"").unwrap();
+    std::fs::set_permissions(&perm_writelock, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let store_perm = PersistenceStore::open(&perm_db, 2).await.unwrap();
+    let observed_mode = std::fs::metadata(&perm_writelock).unwrap().permissions().mode() & 0o777;
+    assert_eq!(observed_mode, 0o600, "existing .writelock must be tightened to 0o600, got {:o}", observed_mode);
+    drop(store_perm);
+
+    // 4. Symlink at `.writelock` leaf or `.backup-store.lock` leaf must fail closed via O_NOFOLLOW
+    let symlink_lock_db = dir.path().join("sym_lock.db");
+    let decoy = dir.path().join("decoy.txt");
+    std::fs::write(&decoy, b"keep").unwrap();
+    std::os::unix::fs::symlink(&decoy, dir.path().join("sym_lock.db.writelock")).unwrap();
+    assert!(
+        PersistenceStore::open(&symlink_lock_db, 2).await.is_err(),
+        "symlink at .writelock leaf must fail closed"
+    );
+
+    let bkp_dir = dir.path().join("bkp_nofollow");
+    std::fs::create_dir_all(&bkp_dir).unwrap();
+    std::os::unix::fs::symlink(&decoy, bkp_dir.join(".backup-store.lock")).unwrap();
+    assert!(
+        BackupStoreLock::try_acquire(&bkp_dir).is_err(),
+        "symlink at .backup-store.lock leaf must fail closed"
+    );
+}
