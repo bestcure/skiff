@@ -241,8 +241,69 @@ impl RingStreamBuffer {
 }
 
 #[cfg(unix)]
+fn enumerate_session_pids(target_sid: libc::pid_t) -> Vec<libc::pid_t> {
+    let self_pid = unsafe { libc::getpid() };
+    let mut result = Vec::new();
+    if target_sid <= 1 {
+        return result;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let est_count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        let mut cap = if est_count > 0 {
+            (est_count as usize).saturating_add(128)
+        } else {
+            2048
+        }
+        .max(1024);
+
+        loop {
+            let mut pids: Vec<libc::pid_t> = vec![0; cap];
+            // libproc::proc_listallpids takes buffersize in BYTES and returns PID COUNT (not bytes).
+            let buf_bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+            let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), buf_bytes) };
+            if count <= 0 {
+                break;
+            }
+            let count_usize = (count as usize).min(pids.len());
+            if count_usize == pids.len() && cap < 65536 {
+                cap *= 2;
+                continue;
+            }
+            for &p in &pids[..count_usize] {
+                if p > 1 && p != self_pid && unsafe { libc::getsid(p) } == target_sid {
+                    result.push(p);
+                }
+            }
+            break;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                if let Some(pid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|s| s.parse::<libc::pid_t>().ok())
+                {
+                    if pid > 1 && pid != self_pid && unsafe { libc::getsid(pid) } == target_sid {
+                        result.push(pid);
+                    }
+                }
+            }
+        }
+    }
+
+    result
+}
+
+#[cfg(unix)]
 pub struct PosixProcessGroup {
     pgid: i32,
+    sid: i32,
     terminated: bool,
 }
 
@@ -254,15 +315,22 @@ impl PosixProcessGroup {
         }
         let pid = child_pid as libc::pid_t;
         let own_pgid = unsafe { libc::getpgrp() };
+        let own_sid = unsafe { libc::getsid(0) };
         for attempt in 0..8 {
             let pgid = unsafe { libc::getpgid(pid) };
             if pgid < 0 {
                 let err = std::io::Error::last_os_error();
                 return Err(format!("getpgid({}) failed: {}", child_pid, err));
             }
-            if pgid > 1 && pgid != own_pgid {
+            let sid = unsafe { libc::getsid(pid) };
+            if sid < 0 {
+                let err = std::io::Error::last_os_error();
+                return Err(format!("getsid({}) failed: {}", child_pid, err));
+            }
+            if pgid > 1 && pgid != own_pgid && sid > 1 && sid != own_sid {
                 return Ok(Self {
                     pgid: pgid as i32,
+                    sid: sid as i32,
                     terminated: false,
                 });
             }
@@ -271,8 +339,8 @@ impl PosixProcessGroup {
             }
         }
         Err(format!(
-            "child PID {} did not isolate into a separate process group (pgid={})",
-            child_pid, own_pgid
+            "child PID {} did not isolate into a separate process group/session (own_pgid={}, own_sid={})",
+            child_pid, own_pgid, own_sid
         ))
     }
 
@@ -280,35 +348,71 @@ impl PosixProcessGroup {
         self.pgid
     }
 
+    pub fn sid(&self) -> i32 {
+        self.sid
+    }
+
+    fn signal_session(&self, sig: libc::c_int) -> bool {
+        let own_pgid = unsafe { libc::getpgrp() };
+        let self_pid = unsafe { libc::getpid() };
+        let pids = enumerate_session_pids(self.sid as libc::pid_t);
+        let mut pgids: Vec<libc::pid_t> = Vec::new();
+        if self.pgid > 1 && (self.pgid as libc::pid_t) != own_pgid {
+            pgids.push(self.pgid as libc::pid_t);
+        }
+        for &p in &pids {
+            let g = unsafe { libc::getpgid(p) };
+            if g > 1 && g != own_pgid && !pgids.contains(&g) {
+                pgids.push(g);
+            }
+        }
+
+        let mut any_signaled = false;
+        for g in pgids {
+            if unsafe { libc::kill(-g, sig) } == 0 {
+                any_signaled = true;
+            }
+        }
+        for p in pids {
+            if p > 1 && p != self_pid && unsafe { libc::kill(p, sig) } == 0 {
+                any_signaled = true;
+            }
+        }
+        any_signaled
+    }
+
     pub fn terminate_all(&mut self) {
-        if self.terminated || self.pgid <= 1 {
+        if self.terminated || self.pgid <= 1 || self.sid <= 1 {
             return;
         }
         self.terminated = true;
-        let pgid = self.pgid as libc::pid_t;
-        if pgid == unsafe { libc::getpgrp() } {
+        let own_pgid = unsafe { libc::getpgrp() };
+        let own_sid = unsafe { libc::getsid(0) };
+        if (self.pgid as libc::pid_t) == own_pgid || (self.sid as libc::pid_t) == own_sid {
             return;
         }
-        let rc = unsafe { libc::kill(-pgid, libc::SIGTERM) };
-        if rc != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::ESRCH) {
-                return;
-            }
+
+        // First send SIGTERM across the entire session + all job-control process groups (`CLD-MAC-001`).
+        let had_sigterm_target = self.signal_session(libc::SIGTERM);
+        if !had_sigterm_target && enumerate_session_pids(self.sid as libc::pid_t).is_empty() {
+            return;
         }
+
         let deadline = std::time::Instant::now() + Duration::from_millis(150);
         while std::time::Instant::now() < deadline {
-            let alive = unsafe { libc::kill(-pgid, 0) };
-            if alive != 0 {
-                let err = std::io::Error::last_os_error();
-                if err.raw_os_error() == Some(libc::ESRCH) {
-                    return;
-                }
+            let remaining = enumerate_session_pids(self.sid as libc::pid_t);
+            let pg_alive = unsafe { libc::kill(-(self.pgid as libc::pid_t), 0) } == 0;
+            if remaining.is_empty() && !pg_alive {
+                return;
             }
             std::thread::sleep(Duration::from_millis(15));
         }
-        unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
+
+        // Escalate to SIGKILL across all session members and their process groups, re-scanning once for fast forks.
+        self.signal_session(libc::SIGKILL);
+        if !enumerate_session_pids(self.sid as libc::pid_t).is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+            self.signal_session(libc::SIGKILL);
         }
     }
 }

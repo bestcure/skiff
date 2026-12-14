@@ -398,6 +398,11 @@ mod posix_pty_tests {
             "dead/reaped PID {} MUST fail closed instead of falling back on ESRCH",
             dead_pid
         );
+        // Also verify self PID shares caller's PGID/SID and fails isolation guard
+        assert!(
+            PosixProcessGroup::from_child_pid(std::process::id()).is_err(),
+            "caller PID sharing caller PGID/SID MUST fail containment isolation check"
+        );
 
         let mgr = PtyHostManager::new(32 * 1024);
 
