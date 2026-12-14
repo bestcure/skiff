@@ -34,9 +34,30 @@ use windows_sys::Win32::System::Threading::{
 
 #[derive(Clone, Serialize)]
 struct ProcMemorySample {
-    working_set_mb: f64,
-    private_bytes_mb: f64,
+    platform_metric_basis: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    working_set_mb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private_bytes_mb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resident_size_mb: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phys_footprint_mb: Option<f64>,
     cpu_pct_over_window: f64,
+}
+
+impl ProcMemorySample {
+    fn footprint_or_private_mb(&self) -> f64 {
+        self.phys_footprint_mb
+            .or(self.private_bytes_mb)
+            .expect("ProcMemorySample missing footprint/private metric")
+    }
+
+    fn resident_or_ws_mb(&self) -> f64 {
+        self.resident_size_mb
+            .or(self.working_set_mb)
+            .expect("ProcMemorySample missing resident/working_set metric")
+    }
 }
 
 #[derive(Serialize)]
@@ -69,11 +90,12 @@ struct SchedulerGovernorResult {
 #[derive(Serialize)]
 struct MultiPtyResult {
     pty_count: usize,
+    metric_basis: &'static str,
     runtime_before_mb: ProcMemorySample,
     runtime_during_4_ptys_mb: ProcMemorySample,
-    runtime_delta_private_mb: f64,
-    pty_children_working_set_total_mb: f64,
-    pty_children_private_total_mb: f64,
+    runtime_delta_footprint_or_private_mb: f64,
+    pty_children_resident_or_ws_total_mb: f64,
+    pty_children_footprint_or_private_total_mb: f64,
     pty_children_verified_alive: usize,
     runtime_after_close_mb: ProcMemorySample,
     pty_setup_total_ms: f64,
@@ -82,13 +104,14 @@ struct MultiPtyResult {
 #[derive(Serialize)]
 struct SoakResult {
     duration_secs: u64,
+    metric_basis: &'static str,
     total_events_processed: usize,
     joinset_tasks_spawned: usize,
     joinset_tasks_joined: usize,
     orphan_tasks_remaining: usize,
-    t0_private_mb: f64,
-    mid_private_mb: f64,
-    end_private_mb: f64,
+    t0_footprint_or_private_mb: f64,
+    mid_footprint_or_private_mb: f64,
+    end_footprint_or_private_mb: f64,
     delta_end_minus_t0_mb: f64,
     note: &'static str,
 }
@@ -209,24 +232,30 @@ fn filetime_to_us(ft: FILETIME) -> u64 {
 }
 
 #[cfg(windows)]
-fn sample_process_by_pid(pid: Option<u32>, window: Duration) -> ProcMemorySample {
+fn sample_process_by_pid(pid: Option<u32>, window: Duration) -> Result<ProcMemorySample, String> {
     unsafe {
         let (handle, owned) = match pid {
             Some(p) => (OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, p), true),
             None => (GetCurrentProcess(), false),
         };
         if handle.is_null() {
-            return ProcMemorySample {
-                working_set_mb: 0.0,
-                private_bytes_mb: 0.0,
-                cpu_pct_over_window: 0.0,
-            };
+            return Err(format!(
+                "OpenProcess({:?}) failed: {}",
+                pid,
+                std::io::Error::last_os_error()
+            ));
         }
         let mut c0: FILETIME = std::mem::zeroed();
         let mut e0: FILETIME = std::mem::zeroed();
         let mut k0: FILETIME = std::mem::zeroed();
         let mut u0: FILETIME = std::mem::zeroed();
-        GetProcessTimes(handle, &mut c0, &mut e0, &mut k0, &mut u0);
+        if GetProcessTimes(handle, &mut c0, &mut e0, &mut k0, &mut u0) == 0 {
+            let err = std::io::Error::last_os_error();
+            if owned {
+                CloseHandle(handle);
+            }
+            return Err(format!("GetProcessTimes (t0) failed for {:?}: {}", pid, err));
+        }
         let t0 = Instant::now();
         if !window.is_zero() {
             std::thread::sleep(window);
@@ -235,23 +264,105 @@ fn sample_process_by_pid(pid: Option<u32>, window: Duration) -> ProcMemorySample
         let mut e1: FILETIME = std::mem::zeroed();
         let mut k1: FILETIME = std::mem::zeroed();
         let mut u1: FILETIME = std::mem::zeroed();
-        GetProcessTimes(handle, &mut c1, &mut e1, &mut k1, &mut u1);
+        if GetProcessTimes(handle, &mut c1, &mut e1, &mut k1, &mut u1) == 0 {
+            let err = std::io::Error::last_os_error();
+            if owned {
+                CloseHandle(handle);
+            }
+            return Err(format!("GetProcessTimes (t1) failed for {:?}: {}", pid, err));
+        }
         let wall_us = t0.elapsed().as_micros().max(1) as f64;
         let cpu_us = (filetime_to_us(k1) + filetime_to_us(u1))
             .saturating_sub(filetime_to_us(k0) + filetime_to_us(u0)) as f64;
 
         let mut pmc: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
         pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-        K32GetProcessMemoryInfo(handle, &mut pmc as *mut _ as *mut _, pmc.cb);
+        if K32GetProcessMemoryInfo(handle, &mut pmc as *mut _ as *mut _, pmc.cb) == 0 {
+            let err = std::io::Error::last_os_error();
+            if owned {
+                CloseHandle(handle);
+            }
+            return Err(format!("K32GetProcessMemoryInfo failed for {:?}: {}", pid, err));
+        }
         if owned {
             CloseHandle(handle);
         }
-        ProcMemorySample {
-            working_set_mb: round3(pmc.WorkingSetSize as f64 / (1024.0 * 1024.0)),
-            private_bytes_mb: round3(pmc.PrivateUsage as f64 / (1024.0 * 1024.0)),
+        Ok(ProcMemorySample {
+            platform_metric_basis: "windows_working_set_and_private_bytes",
+            working_set_mb: Some(round3(pmc.WorkingSetSize as f64 / (1024.0 * 1024.0))),
+            private_bytes_mb: Some(round3(pmc.PrivateUsage as f64 / (1024.0 * 1024.0))),
+            resident_size_mb: None,
+            phys_footprint_mb: None,
             cpu_pct_over_window: round3((cpu_us / wall_us) * 100.0),
-        }
+        })
     }
+}
+
+#[cfg(target_os = "macos")]
+fn sample_process_by_pid(pid: Option<u32>, window: Duration) -> Result<ProcMemorySample, String> {
+    let target_pid = pid.unwrap_or_else(std::process::id);
+    if target_pid == 0 || target_pid > i32::MAX as u32 {
+        return Err(format!("invalid macOS target pid: {}", target_pid));
+    }
+
+    unsafe {
+        #[allow(deprecated)]
+        let mut tb = libc::mach_timebase_info { numer: 0, denom: 0 };
+        #[allow(deprecated)]
+        let kret = libc::mach_timebase_info(&mut tb);
+        if kret != 0 || tb.denom == 0 {
+            return Err(format!("mach_timebase_info failed (kern_return={})", kret));
+        }
+
+        let read_rusage = |p: u32| -> Result<libc::rusage_info_v4, String> {
+            let mut info: libc::rusage_info_v4 = std::mem::zeroed();
+            let rc = libc::proc_pid_rusage(
+                p as libc::c_int,
+                libc::RUSAGE_INFO_V4,
+                (&mut info as *mut libc::rusage_info_v4).cast::<libc::rusage_info_t>(),
+            );
+            if rc != 0 {
+                return Err(format!(
+                    "proc_pid_rusage({}, RUSAGE_INFO_V4) failed: {}",
+                    p,
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(info)
+        };
+
+        let r0 = read_rusage(target_pid)?;
+        let t0 = Instant::now();
+        if !window.is_zero() {
+            std::thread::sleep(window);
+        }
+        let r1 = read_rusage(target_pid)?;
+        let wall_ns = t0.elapsed().as_nanos().max(1) as f64;
+        let ticks0 = (r0.ri_user_time as u128).saturating_add(r0.ri_system_time as u128);
+        let ticks1 = (r1.ri_user_time as u128).saturating_add(r1.ri_system_time as u128);
+        let delta_ticks = ticks1.saturating_sub(ticks0);
+        let cpu_ns = delta_ticks
+            .saturating_mul(tb.numer as u128)
+            .checked_div(tb.denom as u128)
+            .unwrap_or(0) as f64;
+
+        Ok(ProcMemorySample {
+            platform_metric_basis: "macos_rss_and_physical_footprint",
+            working_set_mb: None,
+            private_bytes_mb: None,
+            resident_size_mb: Some(round3(r1.ri_resident_size as f64 / (1024.0 * 1024.0))),
+            phys_footprint_mb: Some(round3(r1.ri_phys_footprint as f64 / (1024.0 * 1024.0))),
+            cpu_pct_over_window: round3((cpu_ns / wall_ns) * 100.0),
+        })
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn sample_process_by_pid(_pid: Option<u32>, _window: Duration) -> Result<ProcMemorySample, String> {
+    Err(format!(
+        "process sampler not implemented for platform '{}'",
+        std::env::consts::OS
+    ))
 }
 
 #[derive(Debug)]
@@ -433,7 +544,9 @@ async fn run_concurrent_scheduler_and_governor() -> SchedulerGovernorResult {
 }
 
 fn run_multi_pty_bench() -> MultiPtyResult {
-    let before = sample_process_by_pid(None, Duration::from_millis(250));
+    use std::io::Write;
+    let before = sample_process_by_pid(None, Duration::from_millis(250))
+        .expect("sample runtime memory before PTY bench");
     let pty_sys = native_pty_system();
     let t0 = Instant::now();
     let mut sessions = Vec::with_capacity(4);
@@ -447,12 +560,24 @@ fn run_multi_pty_bench() -> MultiPtyResult {
                 pixel_height: 0,
             })
             .unwrap();
-        let mut cmd = CommandBuilder::new("cmd.exe");
-        cmd.args(["/Q", "/K", &format!("echo SKIFF_PTY_{i}")]);
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = CommandBuilder::new("cmd.exe");
+            c.args(["/Q", "/K", &format!("echo SKIFF_PTY_{i}")]);
+            c
+        };
+        #[cfg(not(windows))]
+        let cmd = CommandBuilder::new("/bin/sh");
         let child = pair.slave.spawn_command(cmd).unwrap();
         let pid = child.process_id();
         let mut reader = pair.master.try_clone_reader().unwrap();
-        let writer = pair.master.take_writer().unwrap();
+        #[allow(unused_mut)]
+        let mut writer = pair.master.take_writer().unwrap();
+        #[cfg(not(windows))]
+        {
+            let _ = writeln!(writer, "echo SKIFF_PTY_{i}");
+            let _ = writer.flush();
+        }
         std::thread::spawn(move || {
             let mut buf = [0u8; 512];
             while let Ok(n) = reader.read(&mut buf) {
@@ -464,37 +589,46 @@ fn run_multi_pty_bench() -> MultiPtyResult {
         sessions.push((pair.master, writer, child, pid));
     }
     let setup_ms = round3(t0.elapsed().as_secs_f64() * 1000.0);
-    let during = sample_process_by_pid(None, Duration::from_millis(450));
+    let during = sample_process_by_pid(None, Duration::from_millis(450))
+        .expect("sample runtime memory during 4 PTYs");
 
-    let mut children_ws = 0.0f64;
-    let mut children_priv = 0.0f64;
+    let mut children_res = 0.0f64;
+    let mut children_fp = 0.0f64;
     let mut children_alive = 0usize;
     for (_, _, child, pid_opt) in &mut sessions {
         if let Ok(None) = child.try_wait() {
             children_alive += 1;
-        }
-        if let Some(pid) = pid_opt {
-            let sample = sample_process_by_pid(Some(*pid), Duration::ZERO);
-            children_ws += sample.working_set_mb;
-            children_priv += sample.private_bytes_mb;
+            if let Some(pid) = pid_opt {
+                if let Ok(sample) = sample_process_by_pid(Some(*pid), Duration::ZERO) {
+                    children_res += sample.resident_or_ws_mb();
+                    children_fp += sample.footprint_or_private_mb();
+                }
+            }
         }
     }
 
     for (_, mut w, mut child, _) in sessions {
+        #[cfg(windows)]
         let _ = w.write_all(b"exit\r\n");
+        #[cfg(not(windows))]
+        let _ = w.write_all(b"exit\n");
         let _ = child.kill();
         let _ = child.wait();
     }
     std::thread::sleep(Duration::from_millis(150));
-    let after = sample_process_by_pid(None, Duration::from_millis(250));
+    let after = sample_process_by_pid(None, Duration::from_millis(250))
+        .expect("sample runtime memory after PTY close");
 
     MultiPtyResult {
         pty_count: 4,
-        runtime_before_mb: before.clone(),
-        runtime_during_4_ptys_mb: during.clone(),
-        runtime_delta_private_mb: round3(during.private_bytes_mb - before.private_bytes_mb),
-        pty_children_working_set_total_mb: round3(children_ws),
-        pty_children_private_total_mb: round3(children_priv),
+        metric_basis: before.platform_metric_basis,
+        runtime_delta_footprint_or_private_mb: round3(
+            during.footprint_or_private_mb() - before.footprint_or_private_mb(),
+        ),
+        runtime_before_mb: before,
+        runtime_during_4_ptys_mb: during,
+        pty_children_resident_or_ws_total_mb: round3(children_res),
+        pty_children_footprint_or_private_total_mb: round3(children_fp),
         pty_children_verified_alive: children_alive,
         runtime_after_close_mb: after,
         pty_setup_total_ms: setup_ms,
@@ -508,6 +642,7 @@ async fn run_real_remote_vs_ade_bench(samples: usize) -> (ProcMemorySample, Remo
     let fp = srv.cert_fingerprint_sha256.clone();
     let idle_host_sample = tokio::task::spawn_blocking(move || {
         sample_process_by_pid(None, Duration::from_millis(500))
+            .expect("sample idle host memory")
     })
     .await
     .unwrap();
@@ -645,7 +780,9 @@ async fn run_real_remote_vs_ade_bench(samples: usize) -> (ProcMemorySample, Remo
 }
 
 async fn run_short_soak(secs: u64) -> SoakResult {
-    let t0_mem = sample_process_by_pid(None, Duration::from_millis(150)).private_bytes_mb;
+    let t0_sample = sample_process_by_pid(None, Duration::from_millis(150))
+        .expect("sample runtime memory at soak t0");
+    let t0_mem = t0_sample.footprint_or_private_mb();
     let mut mid_mem = t0_mem;
     let start = Instant::now();
     let mut total = 0usize;
@@ -671,25 +808,30 @@ async fn run_short_soak(secs: u64) -> SoakResult {
             total += 500;
         }
         if !sampled_mid && start.elapsed() >= Duration::from_secs(secs / 2) {
-            mid_mem = sample_process_by_pid(None, Duration::from_millis(100)).private_bytes_mb;
+            mid_mem = sample_process_by_pid(None, Duration::from_millis(100))
+                .expect("sample runtime memory at soak mid")
+                .footprint_or_private_mb();
             sampled_mid = true;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let orphan_remaining = join_set.len();
-    let end_mem = sample_process_by_pid(None, Duration::from_millis(150)).private_bytes_mb;
+    let end_mem = sample_process_by_pid(None, Duration::from_millis(150))
+        .expect("sample runtime memory at soak end")
+        .footprint_or_private_mb();
 
     SoakResult {
         duration_secs: secs,
+        metric_basis: t0_sample.platform_metric_basis,
         total_events_processed: total,
         joinset_tasks_spawned: spawned,
         joinset_tasks_joined: joined,
         orphan_tasks_remaining: orphan_remaining,
-        t0_private_mb: t0_mem,
-        mid_private_mb: mid_mem,
-        end_private_mb: end_mem,
+        t0_footprint_or_private_mb: t0_mem,
+        mid_footprint_or_private_mb: mid_mem,
+        end_footprint_or_private_mb: end_mem,
         delta_end_minus_t0_mb: round3(end_mem - t0_mem),
-        note: "Short spike churn soak using JoinSet task tracking; 24h mixed / 72h runtime soak deferred to M10.",
+        note: "Windows measures WorkingSet+PrivateUsage via K32GetProcessMemoryInfo; macOS measures ResidentSize+PhysicalFootprint via proc_pid_rusage(RUSAGE_INFO_V4) (metrics are NOT equivalent). 24h/72h soak deferred to M10.",
     }
 }
 

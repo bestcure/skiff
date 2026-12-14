@@ -31,9 +31,16 @@ pub struct RuntimeLockRecord {
     pub boot_epoch: u64,
 }
 
+#[cfg(unix)]
+static IN_PROCESS_SP13_LOCKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
+> = std::sync::OnceLock::new();
+
 #[derive(Debug)]
 pub struct RuntimeLockGuard {
-    _file: File,
+    _file: Option<File>,
+    #[cfg(unix)]
+    canonical_lock_path: PathBuf,
     pub record: RuntimeLockRecord,
 }
 
@@ -41,8 +48,17 @@ impl Drop for RuntimeLockGuard {
     fn drop(&mut self) {
         // Clear lock record metadata while the exclusive kernel handle is still held.
         // Hard-killed processes skip Drop, preserving {pid, create_time_100ns, boot_epoch} for crash recovery.
-        let _ = self._file.set_len(0);
-        let _ = self._file.sync_all();
+        if let Some(ref mut f) = self._file {
+            let _ = f.set_len(0);
+            let _ = f.sync_all();
+        }
+        drop(self._file.take());
+        #[cfg(unix)]
+        if let Some(set) = IN_PROCESS_SP13_LOCKS.get() {
+            if let Ok(mut guard) = set.lock() {
+                guard.remove(&self.canonical_lock_path);
+            }
+        }
     }
 }
 
@@ -123,14 +139,52 @@ pub fn query_process_state(pid: u32) -> ProcessCheck {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn query_process_state(pid: u32) -> ProcessCheck {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return ProcessCheck::Dead;
+    }
+    const SZOMB: u32 = 5;
+    unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let expected_size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let ret = libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            expected_size,
+        );
+        if ret <= 0 {
+            let err = std::io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(c) if c == libc::ESRCH || c == libc::EINVAL => ProcessCheck::Dead,
+                Some(code) => ProcessCheck::Indeterminate(format!(
+                    "macOS proc_pidinfo({pid}, PROC_PIDTBSDINFO) errno={code}; failing closed"
+                )),
+                None => ProcessCheck::Indeterminate(format!(
+                    "macOS proc_pidinfo({pid}, PROC_PIDTBSDINFO) failed with unknown errno; failing closed"
+                )),
+            };
+        }
+        if ret < expected_size || info.pbi_status == SZOMB {
+            return ProcessCheck::Dead;
+        }
+        let start_100ns = (info.pbi_start_tvsec as u64)
+            .saturating_mul(10_000_000)
+            .saturating_add((info.pbi_start_tvusec as u64).saturating_mul(10));
+        ProcessCheck::Alive(start_100ns)
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn query_process_state(pid: u32) -> ProcessCheck {
     #[cfg(unix)]
     unsafe {
         let rc = libc::kill(pid as libc::pid_t, 0);
         if rc == 0 {
             return ProcessCheck::Indeterminate(format!(
-                "POSIX pid {pid} alive without verified start-time check (Wave 4 Blocked); failing closed"
+                "POSIX pid {pid} alive without verified start-time check; failing closed"
             ));
         }
         match std::io::Error::last_os_error().raw_os_error() {
@@ -152,12 +206,12 @@ pub fn query_process_state(pid: u32) -> ProcessCheck {
 
 pub fn current_process_identity(host_id: &str, boot_epoch: u64) -> RuntimeLockRecord {
     let pid = std::process::id();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let create_time_100ns = match query_process_state(pid) {
         ProcessCheck::Alive(t) => t,
         _ => 0,
     };
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let create_time_100ns = 0u64;
     RuntimeLockRecord {
         pid,
@@ -167,30 +221,73 @@ pub fn current_process_identity(host_id: &str, boot_epoch: u64) -> RuntimeLockRe
     }
 }
 
-/// Kernel-enforced exclusive lock on Windows using share_mode(0).
+fn canonical_sp13_lock_path(lock_path: &Path) -> Result<PathBuf, String> {
+    let parent = match lock_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let canon_parent = std::fs::canonicalize(parent).map_err(|e| e.to_string())?;
+    let file_name = lock_path
+        .file_name()
+        .ok_or_else(|| "lock_path must include a file name".to_string())?;
+    Ok(canon_parent.join(file_name))
+}
+
+/// Kernel-enforced exclusive lock (Windows `share_mode(0)` / Unix `flock(LOCK_EX | LOCK_NB)`).
 /// Holding the returned RuntimeLockGuard keeps mutual exclusion across concurrent processes.
 pub fn acquire_or_recover_lock(
     lock_path: &Path,
     new_holder: &RuntimeLockRecord,
 ) -> Result<LockAcquireOutcome, String> {
-    if let Some(parent) = lock_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
+    let lock_path = canonical_sp13_lock_path(lock_path)?;
+
+    #[cfg(unix)]
+    let in_process_registered = {
+        let set = IN_PROCESS_SP13_LOCKS
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+        let mut guard = set.lock().map_err(|_| "in-process lock mutex poisoned".to_string())?;
+        if guard.contains(&lock_path) {
+            let best_effort = std::fs::read_to_string(&lock_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<RuntimeLockRecord>(&s).ok());
+            return Ok(LockAcquireOutcome::ActiveConflict(best_effort));
+        }
+        guard.insert(lock_path.clone());
+        true
+    };
+    #[cfg(unix)]
+    let release_in_process = |registered: bool, path: &PathBuf| {
+        if registered {
+            if let Some(set) = IN_PROCESS_SP13_LOCKS.get() {
+                if let Ok(mut guard) = set.lock() {
+                    guard.remove(path);
+                }
+            }
+        }
+    };
 
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true);
     #[cfg(windows)]
     opts.share_mode(0); // Exclusive kernel ownership; concurrent openers immediately hit sharing violation
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
 
-    let mut file = match opts.open(lock_path) {
+    let mut file = match opts.open(&lock_path) {
         Ok(f) => f,
         Err(e) => {
+            #[cfg(unix)]
+            release_in_process(in_process_registered, &lock_path);
             #[cfg(windows)]
             let is_conflict = e.raw_os_error() == Some(32) || e.kind() == std::io::ErrorKind::PermissionDenied;
             #[cfg(not(windows))]
             let is_conflict = e.kind() == std::io::ErrorKind::PermissionDenied;
             if is_conflict {
-                let best_effort = std::fs::read_to_string(lock_path)
+                let best_effort = std::fs::read_to_string(&lock_path)
                     .ok()
                     .and_then(|s| serde_json::from_str::<RuntimeLockRecord>(&s).ok());
                 return Ok(LockAcquireOutcome::ActiveConflict(best_effort));
@@ -202,7 +299,8 @@ pub fn acquire_or_recover_lock(
     #[cfg(unix)]
     unsafe {
         if libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 {
-            let best_effort = std::fs::read_to_string(lock_path)
+            release_in_process(in_process_registered, &lock_path);
+            let best_effort = std::fs::read_to_string(&lock_path)
                 .ok()
                 .and_then(|s| serde_json::from_str::<RuntimeLockRecord>(&s).ok());
             return Ok(LockAcquireOutcome::ActiveConflict(best_effort));
@@ -210,12 +308,22 @@ pub fn acquire_or_recover_lock(
     }
 
     let mut prev_raw = String::new();
-    file.read_to_string(&mut prev_raw).map_err(|e| e.to_string())?;
+    if let Err(e) = file.read_to_string(&mut prev_raw) {
+        #[cfg(unix)]
+        release_in_process(in_process_registered, &lock_path);
+        return Err(e.to_string());
+    }
     let stale_reason = if prev_raw.trim().is_empty() {
         None
     } else {
-        let existing: RuntimeLockRecord =
-            serde_json::from_str(&prev_raw).map_err(|e| format!("corrupt lock json: {e}"))?;
+        let existing: RuntimeLockRecord = match serde_json::from_str(&prev_raw) {
+            Ok(v) => v,
+            Err(e) => {
+                #[cfg(unix)]
+                release_in_process(in_process_registered, &lock_path);
+                return Err(format!("corrupt lock json: {e}"));
+            }
+        };
         if existing.boot_epoch != new_holder.boot_epoch {
             Some(format!(
                 "boot_epoch changed {} -> {} (zero live process assumed across reboot)",
@@ -225,6 +333,8 @@ pub fn acquire_or_recover_lock(
             match query_process_state(existing.pid) {
                 ProcessCheck::Alive(live_create_time) => {
                     if live_create_time == existing.create_time_100ns {
+                        #[cfg(unix)]
+                        release_in_process(in_process_registered, &lock_path);
                         return Ok(LockAcquireOutcome::ActiveConflict(Some(existing)));
                     }
                     Some(format!(
@@ -233,6 +343,8 @@ pub fn acquire_or_recover_lock(
                     ))
                 }
                 ProcessCheck::Indeterminate(msg) => {
+                    #[cfg(unix)]
+                    release_in_process(in_process_registered, &lock_path);
                     return Err(format!("Fail-closed: indeterminate lock holder PID {}: {msg}", existing.pid));
                 }
                 ProcessCheck::Dead => {
@@ -242,15 +354,25 @@ pub fn acquire_or_recover_lock(
         }
     };
 
-    file.set_len(0).map_err(|e| e.to_string())?;
-    file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-    file.write_all(serde_json::to_string_pretty(new_holder).unwrap().as_bytes())
-        .map_err(|e| e.to_string())?;
-    file.flush().map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())?;
+    let write_res = (|| -> Result<(), String> {
+        file.set_len(0).map_err(|e| e.to_string())?;
+        file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        file.write_all(serde_json::to_string_pretty(new_holder).unwrap().as_bytes())
+            .map_err(|e| e.to_string())?;
+        file.flush().map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        #[cfg(unix)]
+        release_in_process(in_process_registered, &lock_path);
+        return Err(e);
+    }
 
     let guard = RuntimeLockGuard {
-        _file: file,
+        _file: Some(file),
+        #[cfg(unix)]
+        canonical_lock_path: lock_path,
         record: new_holder.clone(),
     };
     match stale_reason {

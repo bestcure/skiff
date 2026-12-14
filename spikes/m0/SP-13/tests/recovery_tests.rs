@@ -62,24 +62,56 @@ fn multi_process_ui_close_exclusive_lock_contention_and_pid_reuse_defense() {
         racers.push(child);
     }
 
-    // Give racers time to compete cleanly, then count winners vs LOCK_CONFLICT losers
-    std::thread::sleep(Duration::from_millis(350));
+    // Poll up to 8s for all 5 losers to exit with LOCK_CONFLICT (3), avoiding fixed-sleep flakes on cold macOS launches.
+    let race_deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let mut exited_codes: Vec<Option<i32>> = vec![None; racers.len()];
+    loop {
+        let mut running_count = 0usize;
+        for (idx, child) in racers.iter_mut().enumerate() {
+            if exited_codes[idx].is_some() {
+                continue;
+            }
+            match child.try_wait().unwrap() {
+                None => running_count += 1,
+                Some(status) => {
+                    assert_eq!(
+                        status.code(),
+                        Some(3),
+                        "contender must exit with LOCK_CONFLICT (3), got {:?}",
+                        status.code()
+                    );
+                    exited_codes[idx] = Some(status.code().unwrap_or(-1));
+                }
+            }
+        }
+        if running_count <= 1 {
+            break;
+        }
+        if std::time::Instant::now() >= race_deadline {
+            panic!(
+                "ONLY ONE runtime process may hold exclusive lock! running={} after 8s",
+                running_count
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
     let mut winner_idx = None;
     let mut losers = 0usize;
-    for (idx, child) in racers.iter_mut().enumerate() {
-        match child.try_wait().unwrap() {
-            None => {
-                assert!(winner_idx.is_none(), "ONLY ONE runtime process may hold exclusive lock!");
-                winner_idx = Some(idx);
-            }
-            Some(status) => {
-                assert_eq!(status.code(), Some(3), "contender must exit with LOCK_CONFLICT (3)");
-                losers += 1;
-            }
+    for (idx, code_opt) in exited_codes.iter().enumerate() {
+        if code_opt.is_none() {
+            assert!(winner_idx.is_none(), "ONLY ONE runtime process may hold exclusive lock!");
+            winner_idx = Some(idx);
+        } else {
+            losers += 1;
         }
     }
     let winner_idx = winner_idx.expect("exactly 1 winner must hold exclusive lock");
     assert_eq!(losers, 5, "all 5 competing processes must lose exclusive lock race");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        racers[winner_idx].try_wait().unwrap().is_none(),
+        "winning runtime process exited prematurely"
+    );
     let mut rt = racers.swap_remove(winner_idx);
     let mut reader = BufReader::new(rt.stdout.take().unwrap());
     let mut line = String::new();
