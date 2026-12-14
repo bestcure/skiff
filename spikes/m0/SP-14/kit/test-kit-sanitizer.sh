@@ -179,13 +179,15 @@ unset OUT_DIR
 OUT_BASE="$RERUN_BASE" bash "$RUN_SCRIPT" --dry-run --failed-only --from-dir "$SEED_DIR" >"$TMP_TEST_DIR/failed_only.stdout"
 SEED_HASH_AFTER="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SEED_DIR/02-matrix.txt")"
 test "$SEED_HASH_BEFORE" = "$SEED_HASH_AFTER"
-test -s "$RERUN_BASE/latest.txt"
-LATEST_RUN_DIR="$(cat "$RERUN_BASE/latest.txt")"
+# CLD-MAC-004: --dry-run must NOT overwrite/create OUT_BASE/latest.txt
+test ! -e "$RERUN_BASE/latest.txt"
+LATEST_RUN_DIR="$(find "$RERUN_BASE" -maxdepth 1 -type d -name 'run-*' | head -n 1)"
+test -n "$LATEST_RUN_DIR"
 test -f "$LATEST_RUN_DIR/02-matrix.txt"
 grep -q 'Running sp08-security-posix' "$TMP_TEST_DIR/failed_only.stdout"
 ! grep -q 'Running sp01-posix' "$TMP_TEST_DIR/failed_only.stdout"
 
-echo "7. Testing CDX-MAC-005 (--dry-run live-probe guard), CDX-MAC-006 (ENV_FAIL rerun), and CDX-MAC-008 (explicit OUT_DIR no overwrite)..."
+echo "7. Testing CDX-MAC-005 (--dry-run live-probe guard), CDX-MAC-006 (ENV_FAIL rerun), CDX-MAC-008 (populated OUT_DIR), CLD-MAC-003 (SHA bind), and CLD-MAC-005 (empty --spike)..."
 # 7a. CDX-MAC-005: --dry-run --live-probe-only must NOT make network calls even with SKIFF_* env vars set (point at blackhole closed port; network attempt would fail)
 DRY_LIVE_OUT="$TMP_TEST_DIR/dry-live-out"
 mkdir -p "$DRY_LIVE_OUT"
@@ -207,15 +209,64 @@ OUT_BASE="$ENV_RERUN_BASE" bash "$RUN_SCRIPT" --dry-run --failed-only --from-dir
 grep -q 'Running sp12-perf-bench' "$TMP_TEST_DIR/env_failed_only.stdout"
 ! grep -q 'Running sp01-posix' "$TMP_TEST_DIR/env_failed_only.stdout"
 
-# 7c. CDX-MAC-008: Reusing a populated explicit OUT_DIR nests into OUT_DIR/run-* without overwriting prior 00-prereqs.txt
+# 7c. CDX-MAC-008: Reusing ANY populated explicit OUT_DIR (even with arbitrary file 00-summary.json or custom file) nests into OUT_DIR/run-*
 REUSE_OUT="$TMP_TEST_DIR/reuse-out"
 mkdir -p "$REUSE_OUT"
+printf '{"sentinel":true}\n' > "$REUSE_OUT/00-summary.json"
+SUM_HASH_1="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$REUSE_OUT/00-summary.json")"
 OUT_DIR="$REUSE_OUT" bash "$RUN_SCRIPT" --prereqs-only >"$TMP_TEST_DIR/reuse1.stdout"
-FIRST_HASH="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$REUSE_OUT/00-prereqs.txt")"
-OUT_DIR="$REUSE_OUT" bash "$RUN_SCRIPT" --prereqs-only >"$TMP_TEST_DIR/reuse2.stdout"
-SECOND_HASH="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$REUSE_OUT/00-prereqs.txt")"
-test "$FIRST_HASH" = "$SECOND_HASH"
-NESTED_COUNT="$(find "$REUSE_OUT" -maxdepth 2 -name '00-prereqs.txt' | wc -l | tr -d ' ')"
-test "$NESTED_COUNT" -eq 2
+SUM_HASH_2="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$REUSE_OUT/00-summary.json")"
+test "$SUM_HASH_1" = "$SUM_HASH_2"
+NESTED_COUNT="$(find "$REUSE_OUT" -mindepth 2 -maxdepth 2 -name '00-summary.json' | wc -l | tr -d ' ')"
+test "$NESTED_COUNT" -eq 1
+
+# 7d. CLD-MAC-005: Empty --spike "" and --spike "," reject with exit 2 cleanly without set -u unbound crash
+for bad_arg in "" ","; do
+  set +e
+  OUT_BASE="$RERUN_BASE" bash "$RUN_SCRIPT" --spike "$bad_arg" >/dev/null 2>"$TMP_TEST_DIR/empty_spike.err"
+  EMPTY_SPIKE_RC=$?
+  set -e
+  test "$EMPTY_SPIKE_RC" -eq 2
+  grep -q 'requires at least one' "$TMP_TEST_DIR/empty_spike.err"
+done
+
+# 7e. CLD-MAC-003 (CDX-MAC-007): resolve_branch_sha prefers fetched origin/<branch> ahead of local and resolve_sha_tree binds HEAD strictly to captured SHA
+MOCK_REPO="$TMP_TEST_DIR/mock_repo"
+mkdir -p "$MOCK_REPO"
+git -C "$MOCK_REPO" init -q
+git -C "$MOCK_REPO" config user.name "test"
+git -C "$MOCK_REPO" config user.email "test@example.com"
+printf 'base\n' > "$MOCK_REPO/f.txt"
+git -C "$MOCK_REPO" add f.txt
+git -C "$MOCK_REPO" commit -q -m "base"
+git -C "$MOCK_REPO" branch -M spike/m0-wave1
+LOCAL_SHA="$(git -C "$MOCK_REPO" rev-parse HEAD)"
+git -C "$MOCK_REPO" checkout -q --detach
+printf 'remote_ahead\n' > "$MOCK_REPO/f.txt"
+git -C "$MOCK_REPO" commit -q -am "ahead"
+REMOTE_SHA="$(git -C "$MOCK_REPO" rev-parse HEAD)"
+git -C "$MOCK_REPO" update-ref refs/remotes/origin/spike/m0-wave1 "$REMOTE_SHA"
+git -C "$MOCK_REPO" checkout -q spike/m0-wave1
+
+MOCK_WT="$TMP_TEST_DIR/mock_wt"
+cat > "$TMP_TEST_DIR/test_sha_bind.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+RUN_SCRIPT="$1"
+REPO_ROOT="$2"
+DEST_WT="$3"
+EXPECTED_SHA="$4"
+source <(sed -n '/^resolve_branch_sha()/,/^}/p; /^resolve_sha_tree()/,/^}/p' "$RUN_SCRIPT")
+ACTUAL_RESOLVED="$(resolve_branch_sha spike/m0-wave1)"
+test "$ACTUAL_RESOLVED" = "$EXPECTED_SHA"
+CREATED_WT="$(resolve_sha_tree "$ACTUAL_RESOLVED" "$DEST_WT")"
+test "$CREATED_WT" = "$DEST_WT"
+WT_HEAD="$(git -C "$CREATED_WT" rev-parse HEAD)"
+test "$WT_HEAD" = "$EXPECTED_SHA"
+BAD_WT="$(resolve_sha_tree "0000000000000000000000000000000000000000" "${DEST_WT}_bad")"
+test -z "$BAD_WT"
+EOF
+bash "$TMP_TEST_DIR/test_sha_bind.sh" "$RUN_SCRIPT" "$MOCK_REPO" "$MOCK_WT" "$REMOTE_SHA"
+git -C "$MOCK_REPO" worktree remove --force "$MOCK_WT" >/dev/null 2>&1 || rm -rf "$MOCK_WT"
 
 echo "SP14_KIT_SANITIZER_ALL_PASS"

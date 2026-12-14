@@ -30,9 +30,13 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       IFS=',' read -r -a _parts <<< "$2"
-      for _p in "${_parts[@]}"; do
+      for _p in ${_parts[@]+"${_parts[@]}"}; do
         [ -n "$_p" ] && SPIKE_FILTERS+=("$_p")
       done
+      if [ "${#SPIKE_FILTERS[@]}" -eq 0 ]; then
+        echo "ERROR: --spike requires at least one non-empty spike identifier" >&2
+        exit 2
+      fi
       shift 2
       ;;
     --failed-only)
@@ -88,9 +92,11 @@ REPO_ROOT="$(to_host_path "$(cd "$KIT_DIR/../../../.." && pwd)")"
 SANITIZER="$KIT_DIR/sanitize_log.py"
 OUT_BASE="$(to_host_path "${OUT_BASE:-${TMPDIR:-/tmp}/skiff-wave4-macbook-results}")"
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+EXPLICIT_OUT_DIR=0
 if [ -n "${OUT_DIR:-}" ]; then
+  EXPLICIT_OUT_DIR=1
   OUT_DIR="$(to_host_path "$OUT_DIR")"
-  if [ -f "$OUT_DIR/02-matrix.txt" ] || [ -f "$OUT_DIR/00-prereqs.txt" ] || [ -f "$OUT_DIR/03-sp14-cross-device.json" ]; then
+  if [ -d "$OUT_DIR" ] && [ -n "$(ls -A "$OUT_DIR" 2>/dev/null || true)" ]; then
     OUT_DIR="$OUT_DIR/run-$RUN_ID"
   fi
 else
@@ -125,7 +131,9 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$OUT_BASE" "$OUT_DIR" "$TEMP_STAGE" "$CARGO_TARGET_DIR"
-printf '%s\n' "$OUT_DIR" > "$OUT_BASE/latest.txt"
+if [ "$EXPLICIT_OUT_DIR" -eq 0 ] && [ "$PREREQS_ONLY" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ "$MODE" != "live_probe_only" ]; then
+  printf '%s\n' "$OUT_DIR" > "$OUT_BASE/latest.txt"
+fi
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "ERROR: python3 is required for standalone UTF-8 log sanitization and JSON reporting." >&2
@@ -342,7 +350,7 @@ canonical_step_name() {
 
 SELECTED_STEPS=()
 if [ "$MODE" = "spike" ]; then
-  for item in "${SPIKE_FILTERS[@]}"; do
+  for item in ${SPIKE_FILTERS[@]+"${SPIKE_FILTERS[@]}"}; do
     norm="$(canonical_step_name "$item")" || exit $?
     SELECTED_STEPS+=("$norm")
   done
@@ -397,7 +405,7 @@ fi
 should_run_step() {
   local target="$1"
   local s
-  for s in "${SELECTED_STEPS[@]:-}"; do
+  for s in ${SELECTED_STEPS[@]+"${SELECTED_STEPS[@]}"}; do
     if [ "$s" = "$target" ]; then
       return 0
     fi
