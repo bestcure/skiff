@@ -2,9 +2,10 @@ use axum::{
     body::Bytes,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Path as AxumPath, Query, State,
+        DefaultBodyLimit, Path as AxumPath, Query, State,
     },
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Request as HttpRequest, StatusCode},
+    middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -67,6 +68,7 @@ fn is_private_lan_or_tailnet(ip: &IpAddr) -> bool {
 
 fn reject_if_public_funnel(headers: &HeaderMap) -> Result<(), (StatusCode, &'static str)> {
     if headers.contains_key("tailscale-funnel-ingress")
+        || headers.contains_key("tailscale-funnel-request")
         || headers.contains_key("x-skiff-public-funnel")
     {
         return Err((
@@ -75,6 +77,16 @@ fn reject_if_public_funnel(headers: &HeaderMap) -> Result<(), (StatusCode, &'sta
         ));
     }
     Ok(())
+}
+
+async fn funnel_guard_middleware(
+    req: HttpRequest<axum::body::Body>,
+    next: Next,
+) -> Response {
+    if let Err(err) = reject_if_public_funnel(req.headers()) {
+        return err.into_response();
+    }
+    next.run(req).await
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,10 +175,18 @@ pub struct SnapshotMessage {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SnapshotApproval {
+    pub approval_id: String,
+    pub summary: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SnapshotPayload {
     pub watermark_seq: u64,
     pub retained_floor_seq: u64,
     pub messages: Vec<SnapshotMessage>,
+    pub approvals: Vec<SnapshotApproval>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,18 +207,20 @@ pub struct ArtifactUploadResponse {
 }
 
 struct PtyHandle {
-    writer: StdMutex<Box<dyn Write + Send>>,
-    _master: StdMutex<Box<dyn MasterPty + Send>>,
-    _child: StdMutex<Box<dyn portable_pty::Child + Send + Sync>>,
+    writer: Box<dyn Write + Send>,
+    _master: Box<dyn MasterPty + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    pty_pump_task: tokio::task::JoinHandle<()>,
 }
 
 pub struct HostState {
     pub host_id: String,
     pub cert_fingerprint_sha256: String,
     pub data_dir: PathBuf,
-    db: StdMutex<Connection>,
+    db: StdMutex<Option<Connection>>,
     pub events_tx: broadcast::Sender<HostEvent>,
     revoke_watchers: Mutex<HashMap<String, watch::Sender<bool>>>,
+    lease_op_lock: Mutex<()>,
     pty: Mutex<Option<PtyHandle>>,
     background_worker_status: Mutex<String>,
     worker_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
@@ -230,6 +252,7 @@ fn init_db(db_path: &Path) -> Result<Connection, String> {
         CREATE TABLE IF NOT EXISTS commands (
             command_id TEXT PRIMARY KEY,
             kind TEXT NOT NULL,
+            payload_sha256 TEXT NOT NULL,
             seq INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS events (
@@ -274,19 +297,32 @@ impl HostState {
             host_id: host_id.into(),
             cert_fingerprint_sha256: cert_fp.into(),
             data_dir: data_dir.to_path_buf(),
-            db: StdMutex::new(conn),
+            db: StdMutex::new(Some(conn)),
             events_tx,
             revoke_watchers: Mutex::new(HashMap::new()),
+            lease_op_lock: Mutex::new(()),
             pty: Mutex::new(None),
             background_worker_status: Mutex::new("Idle".to_string()),
             worker_task: StdMutex::new(None),
         }))
     }
 
+    fn with_db<F, R>(&self, f: F) -> Result<R, StatusCode>
+    where
+        F: FnOnce(&mut Connection) -> Result<R, StatusCode>,
+    {
+        let mut guard = self.db.lock().unwrap();
+        let Some(conn) = guard.as_mut() else {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        f(conn)
+    }
+
     pub fn create_pairing_code(&self, ttl_ms: u64) -> Result<String, String> {
         let code = Uuid::new_v4().to_string();
         let exp = now_ms().saturating_add(ttl_ms);
-        let db = self.db.lock().unwrap();
+        let mut guard = self.db.lock().unwrap();
+        let db = guard.as_mut().ok_or("DB closed")?;
         db.execute(
             "INSERT INTO pairing_tickets (code, expires_at_ms, used) VALUES (?1, ?2, 0)",
             params![code, exp as i64],
@@ -299,8 +335,9 @@ impl HostState {
         let token = format!("skiff_tok_{}", Uuid::new_v4().simple());
         let token_hash = sha256_hex(token.as_bytes());
         let device_id = format!("dev-{}", &Uuid::new_v4().simple().to_string()[..8]);
-        {
-            let mut db = self.db.lock().unwrap();
+
+        let mut watchers = self.revoke_watchers.lock().await;
+        self.with_db(|db| {
             let tx = db.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             let row: Option<(i64, i64)> = tx
                 .query_row(
@@ -324,9 +361,10 @@ impl HostState {
             )
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        }
+            Ok(())
+        })?;
         let (wtx, _) = watch::channel(false);
-        self.revoke_watchers.lock().await.insert(device_id.clone(), wtx);
+        watchers.insert(device_id.clone(), wtx);
 
         Ok(PairingCompleteResponse {
             host_id: self.host_id.clone(),
@@ -339,32 +377,68 @@ impl HostState {
 
     fn authenticate_token(&self, token: &str) -> Option<(String, String)> {
         let th = sha256_hex(token.as_bytes());
-        let db = self.db.lock().unwrap();
-        db.query_row(
-            "SELECT device_id, device_name FROM devices WHERE token_hash = ?1 AND revoked = 0",
-            params![th],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()
+        self.with_db(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT device_id, device_name FROM devices WHERE token_hash = ?1 AND revoked = 0",
+                    params![th],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()
+                .ok()
+                .flatten())
+        })
         .ok()
         .flatten()
     }
 
+    fn is_device_active(&self, device_id: &str) -> bool {
+        self.with_db(|db| {
+            Ok(db
+                .query_row(
+                    "SELECT revoked FROM devices WHERE device_id = ?1",
+                    params![device_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                == Some(0))
+        })
+        .unwrap_or(false)
+    }
+
     pub async fn revoke_device(&self, device_id: &str) -> bool {
-        let changed = {
-            let db = self.db.lock().unwrap();
-            db.execute("UPDATE devices SET revoked = 1 WHERE device_id = ?1", params![device_id])
-                .unwrap_or(0)
-                > 0
-        };
-        if let Some(wtx) = self.revoke_watchers.lock().await.get(device_id) {
-            let _ = wtx.send(true);
-        }
+        let _lease_guard = self.lease_op_lock.lock().await;
+        let mut watchers = self.revoke_watchers.lock().await;
+        let changed = self
+            .with_db(|db| {
+                let tx = db.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                let n = tx
+                    .execute(
+                        "UPDATE devices SET revoked = 1 WHERE device_id = ?1",
+                        params![device_id],
+                    )
+                    .unwrap_or(0);
+                // Clear lease if held by the revoked device (`CLD-W4-005`)
+                tx.execute(
+                    "DELETE FROM meta WHERE k = 'controller_device_id' AND v = ?1",
+                    params![device_id],
+                )
+                .unwrap_or(0);
+                tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                Ok(n > 0)
+            })
+            .unwrap_or(false);
+
+        let entry = watchers
+            .entry(device_id.to_string())
+            .or_insert_with(|| watch::channel(true).0);
+        let _ = entry.send(true);
         changed
     }
 
-    fn append_event(&self, mut ev: HostEvent) -> Result<HostEvent, String> {
-        let db = self.db.lock().unwrap();
+    fn append_event_with_db(db: &Connection, events_tx: &broadcast::Sender<HostEvent>, mut ev: HostEvent) -> Result<HostEvent, String> {
         db.execute(
             "INSERT INTO events (kind, role, text, approval_id, summary, decision, controller_device_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -381,85 +455,82 @@ impl HostState {
         .map_err(|e| e.to_string())?;
         let seq = db.last_insert_rowid() as u64;
         ev.seq = seq;
-        drop(db);
+        let _ = events_tx.send(ev.clone());
+        Ok(ev)
+    }
+
+    fn append_event(&self, mut ev: HostEvent) -> Result<HostEvent, String> {
+        let seq = {
+            let mut guard = self.db.lock().unwrap();
+            let db = guard.as_mut().ok_or("DB closed")?;
+            db.execute(
+                "INSERT INTO events (kind, role, text, approval_id, summary, decision, controller_device_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    ev.kind,
+                    ev.role,
+                    ev.text,
+                    ev.approval_id,
+                    ev.summary,
+                    ev.decision,
+                    ev.controller_device_id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            db.last_insert_rowid() as u64
+        };
+        ev.seq = seq;
         let _ = self.events_tx.send(ev.clone());
         Ok(ev)
     }
 
-    pub async fn ensure_pty_started(&self) -> Result<(), String> {
-        let mut guard = self.pty.lock().await;
-        if guard.is_some() {
-            return Ok(());
-        }
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
+    fn build_snapshot_from_db(db: &Connection) -> Result<SnapshotPayload, StatusCode> {
+        let floor: u64 = db
+            .query_row(
+                "SELECT COALESCE(CAST(v AS INTEGER), 1) FROM meta WHERE k = 'retained_floor_seq'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(1)
+            .max(1) as u64;
+        let watermark: u64 = db
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+            .max(0) as u64;
+        let mut stmt = db
+            .prepare("SELECT seq, role, text FROM events WHERE kind = 'message' ORDER BY seq ASC")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let messages = stmt
+            .query_map([], |r| {
+                Ok(SnapshotMessage {
+                    seq: r.get::<_, i64>(0)? as u64,
+                    role: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    text: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                })
             })
-            .map_err(|e| e.to_string())?;
-        #[cfg(windows)]
-        let mut cmd = CommandBuilder::new("cmd.exe");
-        #[cfg(not(windows))]
-        let mut cmd = CommandBuilder::new("sh");
-        #[cfg(windows)]
-        cmd.args(["/Q", "/K"]);
-        let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
-        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-
-        *guard = Some(PtyHandle {
-            writer: StdMutex::new(writer),
-            _master: StdMutex::new(pair.master),
-            _child: StdMutex::new(child),
-        });
-
-        let (tx, mut rx) = mpsc::channel::<String>(64);
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 2048];
-            while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                let text = String::from_utf8_lossy(&buf[..n]).to_string();
-                if tx.blocking_send(text).is_err() {
-                    break;
-                }
-            }
-        });
-
-        let events_tx = self.events_tx.clone();
-        let data_dir = self.data_dir.clone();
-        tokio::spawn(async move {
-            let db_path = data_dir.join("sp14_host.sqlite");
-            while let Some(chunk) = rx.recv().await {
-                if let Ok(conn) = Connection::open(&db_path) {
-                    if conn
-                        .execute(
-                            "INSERT INTO events (kind, text) VALUES ('terminal', ?1)",
-                            params![chunk],
-                        )
-                        .is_ok()
-                    {
-                        let seq = conn.last_insert_rowid() as u64;
-                        let _ = events_tx.send(HostEvent {
-                            seq,
-                            kind: "terminal".into(),
-                            role: None,
-                            text: Some(chunk),
-                            approval_id: None,
-                            summary: None,
-                            decision: None,
-                            controller_device_id: None,
-                        });
-                    }
-                }
-            }
-        });
-
-        Ok(())
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let mut astmt = db
+            .prepare("SELECT approval_id, summary, status FROM approvals ORDER BY approval_id ASC")
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let approvals = astmt
+            .query_map([], |r| {
+                Ok(SnapshotApproval {
+                    approval_id: r.get(0)?,
+                    summary: r.get(1)?,
+                    status: r.get(2)?,
+                })
+            })
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(SnapshotPayload {
+            watermark_seq: watermark,
+            retained_floor_seq: floor,
+            messages,
+            approvals,
+        })
     }
 
     pub async fn start_background_worker(self: &Arc<Self>, tag: String) {
@@ -483,7 +554,8 @@ impl HostState {
     }
 
     pub fn set_retained_floor_for_test(&self, floor: u64) -> Result<(), String> {
-        let db = self.db.lock().unwrap();
+        let mut guard = self.db.lock().unwrap();
+        let db = guard.as_mut().ok_or("DB closed")?;
         db.execute(
             "INSERT OR REPLACE INTO meta (k, v) VALUES ('retained_floor_seq', ?1)",
             params![floor.to_string()],
@@ -491,6 +563,97 @@ impl HostState {
         .map_err(|e| e.to_string())?;
         Ok(())
     }
+
+    pub async fn cleanup_resources(&self) {
+        if let Some(h) = self.worker_task.lock().unwrap().take() {
+            h.abort();
+            let _ = h.await;
+        }
+        if let Some(mut pty) = self.pty.lock().await.take() {
+            let _ = pty.child.kill();
+            let _ = pty.child.wait();
+            pty.pty_pump_task.abort();
+            let _ = pty.pty_pump_task.await;
+        }
+        let mut db_guard = self.db.lock().unwrap();
+        if let Some(conn) = db_guard.take() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            drop(conn);
+        }
+    }
+}
+
+fn ensure_pty_started_locked(
+    pty_slot: &mut Option<PtyHandle>,
+    events_tx: &broadcast::Sender<HostEvent>,
+    data_dir: &Path,
+) -> Result<(), String> {
+    if pty_slot.is_some() {
+        return Ok(());
+    }
+    let pty_system = native_pty_system();
+    let pair = pty_system
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let mut cmd = CommandBuilder::new("cmd.exe");
+    #[cfg(not(windows))]
+    let mut cmd = CommandBuilder::new("sh");
+    #[cfg(windows)]
+    cmd.args(["/Q", "/K"]);
+    let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+
+    let (tx, mut rx) = mpsc::channel::<String>(64);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 2048];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let text = String::from_utf8_lossy(&buf[..n]).to_string();
+            if tx.blocking_send(text).is_err() {
+                break;
+            }
+        }
+    });
+
+    let ev_tx = events_tx.clone();
+    let db_path = data_dir.join("sp14_host.sqlite");
+    let pump_task = tokio::spawn(async move {
+        while let Some(chunk) = rx.recv().await {
+            if let Ok(conn) = Connection::open(&db_path) {
+                let _ = HostState::append_event_with_db(
+                    &conn,
+                    &ev_tx,
+                    HostEvent {
+                        seq: 0,
+                        kind: "terminal".into(),
+                        role: None,
+                        text: Some(chunk),
+                        approval_id: None,
+                        summary: None,
+                        decision: None,
+                        controller_device_id: None,
+                    },
+                );
+            }
+        }
+    });
+
+    *pty_slot = Some(PtyHandle {
+        writer,
+        _master: pair.master,
+        child,
+        pty_pump_task: pump_task,
+    });
+    Ok(())
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<String> {
@@ -499,17 +662,11 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
 }
 
 async fn require_device(state: &HostState, headers: &HeaderMap) -> Result<(String, String), StatusCode> {
-    if reject_if_public_funnel(headers).is_err() {
-        return Err(StatusCode::FORBIDDEN);
-    }
     let tok = bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
     state.authenticate_token(&tok).ok_or(StatusCode::UNAUTHORIZED)
 }
 
-async fn handle_index(headers: HeaderMap) -> Response {
-    if let Err(e) = reject_if_public_funnel(&headers) {
-        return e.into_response();
-    }
+async fn handle_index() -> Response {
     Html(INDEX_HTML).into_response()
 }
 
@@ -525,7 +682,10 @@ async fn handle_icon() -> Response {
     ([(header::CONTENT_TYPE, "image/svg+xml")], ICON_SVG).into_response()
 }
 
-async fn handle_latency(State(state): State<Arc<HostState>>, headers: HeaderMap) -> Result<Json<serde_json::Value>, StatusCode> {
+async fn handle_latency(
+    State(state): State<Arc<HostState>>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, StatusCode> {
     let t0 = Instant::now();
     let _ = require_device(&state, &headers).await?;
     let ade_proc_us = t0.elapsed().as_micros() as u64;
@@ -534,12 +694,8 @@ async fn handle_latency(State(state): State<Arc<HostState>>, headers: HeaderMap)
 
 async fn handle_pair_complete(
     State(state): State<Arc<HostState>>,
-    headers: HeaderMap,
     Json(req): Json<PairingCompleteRequest>,
 ) -> Result<Json<PairingCompleteResponse>, StatusCode> {
-    if reject_if_public_funnel(&headers).is_err() {
-        return Err(StatusCode::FORBIDDEN);
-    }
     let res = state.complete_pairing(&req.pairing_code, &req.device_name).await?;
     Ok(Json(res))
 }
@@ -558,18 +714,24 @@ async fn handle_lease_acquire(
     State(state): State<Arc<HostState>>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    let _lease_guard = state.lease_op_lock.lock().await;
     let (dev_id, _) = require_device(&state, &headers).await?;
-    {
-        let db = state.db.lock().unwrap();
-        db.execute(
+    let ev = state.with_db(|db| {
+        let tx = db.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        tx.execute(
             "INSERT OR REPLACE INTO meta (k, v) VALUES ('controller_device_id', ?1)",
             params![dev_id],
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    }
-    let ev = state
-        .append_event(HostEvent {
-            seq: 0,
+        tx.execute(
+            "INSERT INTO events (kind, controller_device_id) VALUES ('lease_changed', ?1)",
+            params![dev_id],
+        )
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let seq = tx.last_insert_rowid() as u64;
+        tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(HostEvent {
+            seq,
             kind: "lease_changed".into(),
             role: None,
             text: None,
@@ -578,7 +740,8 @@ async fn handle_lease_acquire(
             decision: None,
             controller_device_id: Some(dev_id.clone()),
         })
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    })?;
+    let _ = state.events_tx.send(ev.clone());
     Ok(Json(serde_json::json!({ "controller_device_id": dev_id, "seq": ev.seq })))
 }
 
@@ -588,32 +751,44 @@ async fn handle_commands(
     Json(req): Json<CommandRequest>,
 ) -> Result<Json<CommandReceipt>, StatusCode> {
     let (_dev_id, _dev_name) = require_device(&state, &headers).await?;
+    let payload_sha = sha256_hex(format!("{}:{}", req.kind, req.payload).as_bytes());
 
-    {
-        let db = state.db.lock().unwrap();
-        let existing: Option<i64> = db
+    let (receipt, pending_events) = state.with_db(|db| {
+        let tx = db.transaction().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let existing: Option<(i64, String)> = tx
             .query_row(
-                "SELECT seq FROM commands WHERE command_id = ?1",
+                "SELECT seq, payload_sha256 FROM commands WHERE command_id = ?1",
                 params![req.command_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if let Some(seq) = existing {
-            return Ok(Json(CommandReceipt {
-                command_id: req.command_id,
-                duplicate: true,
-                seq: seq as u64,
-                status: "deduplicated".into(),
-            }));
+        if let Some((seq, prev_sha)) = existing {
+            if prev_sha != payload_sha {
+                return Err(StatusCode::CONFLICT);
+            }
+            return Ok((
+                CommandReceipt {
+                    command_id: req.command_id,
+                    duplicate: true,
+                    seq: seq as u64,
+                    status: "deduplicated".into(),
+                },
+                Vec::new(),
+            ));
         }
-    }
 
-    let ev = match req.kind.as_str() {
-        "send_message" => {
-            let user_ev = state
-                .append_event(HostEvent {
-                    seq: 0,
+        let mut emitted = Vec::new();
+        let primary_seq = match req.kind.as_str() {
+            "send_message" => {
+                tx.execute(
+                    "INSERT INTO events (kind, role, text) VALUES ('message', 'user', ?1)",
+                    params![req.payload],
+                )
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                let u_seq = tx.last_insert_rowid() as u64;
+                emitted.push(HostEvent {
+                    seq: u_seq,
                     kind: "message".into(),
                     role: Some("user".into()),
                     text: Some(req.payload.clone()),
@@ -621,33 +796,42 @@ async fn handle_commands(
                     summary: None,
                     decision: None,
                     controller_device_id: None,
-                })
+                });
+
+                let agent_txt = format!("Ack from host: {}", req.payload);
+                tx.execute(
+                    "INSERT INTO events (kind, role, text) VALUES ('message', 'agent', ?1)",
+                    params![agent_txt],
+                )
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            let _ = state.append_event(HostEvent {
-                seq: 0,
-                kind: "message".into(),
-                role: Some("agent".into()),
-                text: Some(format!("Ack from host: {}", req.payload)),
-                approval_id: None,
-                summary: None,
-                decision: None,
-                controller_device_id: None,
-            });
-            user_ev
-        }
-        "request_approval" => {
-            let app_id = format!("appr-{}", &Uuid::new_v4().simple().to_string()[..8]);
-            {
-                let db = state.db.lock().unwrap();
-                db.execute(
+                let a_seq = tx.last_insert_rowid() as u64;
+                emitted.push(HostEvent {
+                    seq: a_seq,
+                    kind: "message".into(),
+                    role: Some("agent".into()),
+                    text: Some(agent_txt),
+                    approval_id: None,
+                    summary: None,
+                    decision: None,
+                    controller_device_id: None,
+                });
+                u_seq
+            }
+            "request_approval" => {
+                let app_id = format!("appr-{}", &Uuid::new_v4().simple().to_string()[..8]);
+                tx.execute(
                     "INSERT INTO approvals (approval_id, summary, status) VALUES (?1, ?2, 'pending')",
                     params![app_id, req.payload],
                 )
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            }
-            state
-                .append_event(HostEvent {
-                    seq: 0,
+                tx.execute(
+                    "INSERT INTO events (kind, approval_id, summary) VALUES ('approval_requested', ?1, ?2)",
+                    params![app_id, req.payload],
+                )
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                let seq = tx.last_insert_rowid() as u64;
+                emitted.push(HostEvent {
+                    seq,
                     kind: "approval_requested".into(),
                     role: None,
                     text: None,
@@ -655,13 +839,11 @@ async fn handle_commands(
                     summary: Some(req.payload.clone()),
                     decision: None,
                     controller_device_id: None,
-                })
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        }
-        "approve" => {
-            {
-                let db = state.db.lock().unwrap();
-                let updated = db
+                });
+                seq
+            }
+            "approve" => {
+                let updated = tx
                     .execute(
                         "UPDATE approvals SET status = 'approved' WHERE approval_id = ?1",
                         params![req.payload],
@@ -670,10 +852,14 @@ async fn handle_commands(
                 if updated == 0 {
                     return Err(StatusCode::NOT_FOUND);
                 }
-            }
-            state
-                .append_event(HostEvent {
-                    seq: 0,
+                tx.execute(
+                    "INSERT INTO events (kind, approval_id, decision) VALUES ('approval_resolved', ?1, 'approved')",
+                    params![req.payload],
+                )
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                let seq = tx.last_insert_rowid() as u64;
+                emitted.push(HostEvent {
+                    seq,
                     kind: "approval_resolved".into(),
                     role: None,
                     text: None,
@@ -681,27 +867,34 @@ async fn handle_commands(
                     summary: None,
                     decision: Some("approved".into()),
                     controller_device_id: None,
-                })
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        }
-        _ => return Err(StatusCode::BAD_REQUEST),
-    };
+                });
+                seq
+            }
+            _ => return Err(StatusCode::BAD_REQUEST),
+        };
 
-    {
-        let db = state.db.lock().unwrap();
-        db.execute(
-            "INSERT OR IGNORE INTO commands (command_id, kind, seq) VALUES (?1, ?2, ?3)",
-            params![req.command_id, req.kind, ev.seq as i64],
+        tx.execute(
+            "INSERT INTO commands (command_id, kind, payload_sha256, seq) VALUES (?1, ?2, ?3, ?4)",
+            params![req.command_id, req.kind, payload_sha, primary_seq as i64],
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    }
+        tx.commit().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    Ok(Json(CommandReceipt {
-        command_id: req.command_id,
-        duplicate: false,
-        seq: ev.seq,
-        status: "applied".into(),
-    }))
+        Ok((
+            CommandReceipt {
+                command_id: req.command_id,
+                duplicate: false,
+                seq: primary_seq,
+                status: "applied".into(),
+            },
+            emitted,
+        ))
+    })?;
+
+    for ev in pending_events {
+        let _ = state.events_tx.send(ev);
+    }
+    Ok(Json(receipt))
 }
 
 async fn handle_terminal_input(
@@ -709,30 +902,32 @@ async fn handle_terminal_input(
     headers: HeaderMap,
     Json(req): Json<TerminalInputRequest>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
+    // Shared authorization boundary (`CDX-W4-004`): check revocation + controller lease + write PTY atomically
+    let _lease_guard = state.lease_op_lock.lock().await;
     let (dev_id, _) = require_device(&state, &headers).await?;
-    let holder: Option<String> = {
-        let db = state.db.lock().unwrap();
+    let holder: Option<String> = state.with_db(|db| {
         db.query_row(
             "SELECT v FROM meta WHERE k = 'controller_device_id'",
             [],
             |r| r.get(0),
         )
         .optional()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    };
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })?;
     if holder.as_deref() != Some(dev_id.as_str()) {
         return Err(StatusCode::FORBIDDEN);
     }
-    state
-        .ensure_pty_started()
-        .await
+
+    let mut pty_guard = state.pty.lock().await;
+    ensure_pty_started_locked(&mut pty_guard, &state.events_tx, &state.data_dir)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let guard = state.pty.lock().await;
-    if let Some(pty) = guard.as_ref() {
-        let mut w = pty.writer.lock().unwrap();
-        w.write_all(req.input.as_bytes())
+    if let Some(pty) = pty_guard.as_mut() {
+        pty.writer
+            .write_all(req.input.as_bytes())
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        w.flush().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        pty.writer
+            .flush()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     Ok(Json(serde_json::json!({ "written": req.input.len(), "controller_device_id": dev_id })))
 }
@@ -756,14 +951,14 @@ async fn handle_artifact_upload(
     let rel_path = format!("artifacts/{art_id}.bin");
     std::fs::write(state.data_dir.join(&rel_path), &body)
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    {
-        let db = state.db.lock().unwrap();
+    state.with_db(|db| {
         db.execute(
             "INSERT INTO artifacts (artifact_id, name, sha256, size, rel_path) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![art_id, name, sha, body.len() as i64, rel_path],
         )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    }
+        Ok(())
+    })?;
     Ok(Json(ArtifactUploadResponse {
         artifact_id: art_id,
         name,
@@ -778,16 +973,15 @@ async fn handle_artifact_get(
     AxumPath(art_id): AxumPath<String>,
 ) -> Result<Response, StatusCode> {
     let _ = require_device(&state, &headers).await?;
-    let row: Option<(String, String)> = {
-        let db = state.db.lock().unwrap();
+    let row: Option<(String, String)> = state.with_db(|db| {
         db.query_row(
             "SELECT sha256, rel_path FROM artifacts WHERE artifact_id = ?1",
             params![art_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    };
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    })?;
     let Some((sha, rel)) = row else {
         return Err(StatusCode::NOT_FOUND);
     };
@@ -804,83 +998,63 @@ async fn handle_events(
     let since = q.since.unwrap_or(0);
     let worker_status = state.background_worker_status.lock().await.clone();
 
-    let db = state.db.lock().unwrap();
-    let floor: u64 = db
-        .query_row(
-            "SELECT COALESCE(CAST(v AS INTEGER), 1) FROM meta WHERE k = 'retained_floor_seq'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .unwrap_or(1)
-        .max(1) as u64;
-    let watermark: u64 = db
-        .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |r| r.get::<_, i64>(0))
-        .unwrap_or(0)
-        .max(0) as u64;
-    let controller: Option<String> = db
-        .query_row(
-            "SELECT v FROM meta WHERE k = 'controller_device_id'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .unwrap_or(None);
+    state.with_db(|db| {
+        let floor: u64 = db
+            .query_row(
+                "SELECT COALESCE(CAST(v AS INTEGER), 1) FROM meta WHERE k = 'retained_floor_seq'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(1)
+            .max(1) as u64;
+        let controller: Option<String> = db
+            .query_row(
+                "SELECT v FROM meta WHERE k = 'controller_device_id'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
 
-    if since > 0 && since.saturating_add(1) < floor {
+        if since > 0 && since.saturating_add(1) < floor {
+            let snap = HostState::build_snapshot_from_db(db)?;
+            return Ok(Json(EventsResponse {
+                snapshot_required: true,
+                events: Vec::new(),
+                snapshot: Some(snap),
+                controller_device_id: controller,
+                worker_status,
+            }));
+        }
+
         let mut stmt = db
-            .prepare("SELECT seq, role, text FROM events WHERE kind = 'message' ORDER BY seq ASC")
+            .prepare("SELECT seq, kind, role, text, approval_id, summary, decision, controller_device_id FROM events WHERE seq > ?1 ORDER BY seq ASC")
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let msgs = stmt
-            .query_map([], |r| {
-                Ok(SnapshotMessage {
+        let events = stmt
+            .query_map(params![since as i64], |r| {
+                Ok(HostEvent {
                     seq: r.get::<_, i64>(0)? as u64,
-                    role: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    text: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    kind: r.get(1)?,
+                    role: r.get(2)?,
+                    text: r.get(3)?,
+                    approval_id: r.get(4)?,
+                    summary: r.get(5)?,
+                    decision: r.get(6)?,
+                    controller_device_id: r.get(7)?,
                 })
             })
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        return Ok(Json(EventsResponse {
-            snapshot_required: true,
-            events: Vec::new(),
-            snapshot: Some(SnapshotPayload {
-                watermark_seq: watermark,
-                retained_floor_seq: floor,
-                messages: msgs,
-            }),
+
+        Ok(Json(EventsResponse {
+            snapshot_required: false,
+            events,
+            snapshot: None,
             controller_device_id: controller,
             worker_status,
-        }));
-    }
-
-    let mut stmt = db
-        .prepare("SELECT seq, kind, role, text, approval_id, summary, decision, controller_device_id FROM events WHERE seq > ?1 ORDER BY seq ASC")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let events = stmt
-        .query_map(params![since as i64], |r| {
-            Ok(HostEvent {
-                seq: r.get::<_, i64>(0)? as u64,
-                kind: r.get(1)?,
-                role: r.get(2)?,
-                text: r.get(3)?,
-                approval_id: r.get(4)?,
-                summary: r.get(5)?,
-                decision: r.get(6)?,
-                controller_device_id: r.get(7)?,
-            })
-        })
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(EventsResponse {
-        snapshot_required: false,
-        events,
-        snapshot: None,
-        controller_device_id: controller,
-        worker_status,
-    }))
+        }))
+    })
 }
 
 async fn handle_ws(
@@ -889,31 +1063,53 @@ async fn handle_ws(
     Query(params_q): Query<HashMap<String, String>>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    if reject_if_public_funnel(&headers).is_err() {
-        return Err(StatusCode::FORBIDDEN);
-    }
     let token = bearer_token(&headers)
         .or_else(|| params_q.get("token").cloned())
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let (dev_id, _) = state
-        .authenticate_token(&token)
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let since: u64 = params_q
         .get("since")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
 
-    let revoke_rx = {
+    // Coordinate token authentication, watch subscription, and live revocation check (`CDX-W4-002`)
+    let (dev_id, revoke_rx) = {
         let mut map = state.revoke_watchers.lock().await;
-        map.entry(dev_id)
+        let (dev_id, _) = state
+            .authenticate_token(&token)
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let rx = map
+            .entry(dev_id.clone())
             .or_insert_with(|| watch::channel(false).0)
-            .subscribe()
+            .subscribe();
+        if *rx.borrow() || !state.is_device_active(&dev_id) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        (dev_id, rx)
     };
-    Ok(ws.on_upgrade(move |socket| run_ws_session(state, since, revoke_rx, socket)))
+
+    Ok(ws.on_upgrade(move |socket| run_ws_session(state, dev_id, since, revoke_rx, socket)))
+}
+
+async fn send_ws_cancellable(
+    ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    revoke_rx: &mut watch::Receiver<bool>,
+    payload: String,
+) -> bool {
+    tokio::select! {
+        changed = revoke_rx.changed() => {
+            if changed.is_ok() && *revoke_rx.borrow() {
+                let _ = ws_tx.send(Message::Close(None)).await;
+                return false;
+            }
+            false
+        }
+        res = ws_tx.send(Message::Text(payload.into())) => res.is_ok()
+    }
 }
 
 async fn run_ws_session(
     state: Arc<HostState>,
+    dev_id: String,
     since: u64,
     mut revoke_rx: watch::Receiver<bool>,
     socket: WebSocket,
@@ -921,31 +1117,56 @@ async fn run_ws_session(
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut bcast_rx = state.events_tx.subscribe();
 
-    let backlog: Vec<HostEvent> = {
-        let db = state.db.lock().unwrap();
-        let mut stmt = db
-            .prepare("SELECT seq, kind, role, text, approval_id, summary, decision, controller_device_id FROM events WHERE seq > ?1 ORDER BY seq ASC")
-            .unwrap();
-        stmt.query_map(params![since as i64], |r| {
-            Ok(HostEvent {
-                seq: r.get::<_, i64>(0)? as u64,
-                kind: r.get(1)?,
-                role: r.get(2)?,
-                text: r.get(3)?,
-                approval_id: r.get(4)?,
-                summary: r.get(5)?,
-                decision: r.get(6)?,
-                controller_device_id: r.get(7)?,
-            })
-        })
-        .unwrap()
-        .flatten()
-        .collect()
-    };
+    if *revoke_rx.borrow() || !state.is_device_active(&dev_id) {
+        let _ = ws_tx.send(Message::Close(None)).await;
+        return;
+    }
 
-    for ev in backlog {
-        let txt = serde_json::to_string(&ev).unwrap();
-        if ws_tx.send(Message::Text(txt.into())).await.is_err() {
+    // Check cursor floor (`CDX-W4-005`): emit snapshot_required over WSS if client cursor fell behind
+    let init_payload: Result<Vec<String>, ()> = state
+        .with_db(|db| {
+            let floor: u64 = db
+                .query_row(
+                    "SELECT COALESCE(CAST(v AS INTEGER), 1) FROM meta WHERE k = 'retained_floor_seq'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(1)
+                .max(1) as u64;
+            if since > 0 && since.saturating_add(1) < floor {
+                let snap = HostState::build_snapshot_from_db(db)?;
+                let msg = serde_json::json!({ "kind": "snapshot_required", "snapshot": snap }).to_string();
+                return Ok(vec![msg]);
+            }
+            let mut stmt = db
+                .prepare("SELECT seq, kind, role, text, approval_id, summary, decision, controller_device_id FROM events WHERE seq > ?1 ORDER BY seq ASC")
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            let evs: Vec<String> = stmt
+                .query_map(params![since as i64], |r| {
+                    Ok(HostEvent {
+                        seq: r.get::<_, i64>(0)? as u64,
+                        kind: r.get(1)?,
+                        role: r.get(2)?,
+                        text: r.get(3)?,
+                        approval_id: r.get(4)?,
+                        summary: r.get(5)?,
+                        decision: r.get(6)?,
+                        controller_device_id: r.get(7)?,
+                    })
+                })
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                .flatten()
+                .map(|ev| serde_json::to_string(&ev).unwrap())
+                .collect();
+            Ok(evs)
+        })
+        .map_err(|_| ());
+
+    let Ok(backlog_msgs) = init_payload else {
+        return;
+    };
+    for msg in backlog_msgs {
+        if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, msg).await {
             return;
         }
     }
@@ -962,11 +1183,24 @@ async fn run_ws_session(
                 match ev_res {
                     Ok(ev) => {
                         let txt = serde_json::to_string(&ev).unwrap();
-                        if ws_tx.send(Message::Text(txt.into())).await.is_err() {
+                        if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, txt).await {
                             break;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let snap_msg = state.with_db(|db| {
+                            let snap = HostState::build_snapshot_from_db(db)?;
+                            Ok(serde_json::json!({ "kind": "snapshot_required", "snapshot": snap }).to_string())
+                        });
+                        match snap_msg {
+                            Ok(msg) => {
+                                if !send_ws_cancellable(&mut ws_tx, &mut revoke_rx, msg).await {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -997,6 +1231,8 @@ pub fn build_router(state: Arc<HostState>) -> Router {
         .route("/api/artifacts/{art_id}", get(handle_artifact_get))
         .route("/api/events", get(handle_events))
         .route("/ws", get(handle_ws))
+        .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
+        .layer(middleware::from_fn(funnel_guard_middleware))
         .with_state(state)
 }
 
@@ -1056,6 +1292,7 @@ impl RunningSp14Host {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
         let join = tokio::spawn(async move {
+            let mut conns = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
@@ -1067,20 +1304,29 @@ impl RunningSp14Host {
                         let Ok((stream, _peer)) = accepted else { break; };
                         let acceptor = acceptor.clone();
                         let app = app.clone();
-                        tokio::spawn(async move {
+                        let mut conn_shutdown = shutdown_rx.clone();
+                        conns.spawn(async move {
                             let Ok(tls_stream) = acceptor.accept(stream).await else { return; };
                             let io = TokioIo::new(tls_stream);
                             let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
                                 let mut app = app.clone();
                                 async move { app.call(req).await }
                             });
-                            let _ = HyperBuilder::new(TokioExecutor::new())
-                                .serve_connection_with_upgrades(io, svc)
-                                .await;
+                            let builder = HyperBuilder::new(TokioExecutor::new());
+                            let conn = builder.serve_connection_with_upgrades(io, svc);
+                            tokio::pin!(conn);
+                            tokio::select! {
+                                _ = conn.as_mut() => {}
+                                _ = conn_shutdown.changed() => {
+                                    conn.as_mut().graceful_shutdown();
+                                }
+                            }
                         });
                     }
                 }
             }
+            conns.abort_all();
+            while conns.join_next().await.is_some() {}
         });
 
         Ok(Self {
@@ -1093,12 +1339,25 @@ impl RunningSp14Host {
         })
     }
 
+    pub async fn shutdown(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(true);
+        }
+        if let Some(j) = self.join.take() {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), j).await;
+        }
+        self.state.cleanup_resources().await;
+    }
+
     pub fn shutdown_sync(&mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(true);
         }
         if let Some(j) = self.join.take() {
             j.abort();
+        }
+        if let Ok(mut db_guard) = self.state.db.lock() {
+            let _ = db_guard.take();
         }
     }
 }

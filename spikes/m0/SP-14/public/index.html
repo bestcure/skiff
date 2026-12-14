@@ -107,15 +107,25 @@ function renderMessage(ev) {
   box.scrollTop = box.scrollHeight;
 }
 
+function applySnapshot(snap) {
+  $("messages").textContent = "";
+  for (const m of snap.messages) renderMessage(m);
+  const pending = (snap.approvals || []).find((a) => a.status === "pending");
+  if (pending) { state.pendingApprovalId = pending.approval_id; $("approvalText").textContent = pending.summary; $("approveBtn").style.display = "inline-block"; }
+  else {
+    const resolved = (snap.approvals || []).slice(-1)[0];
+    if (resolved) { state.pendingApprovalId = null; $("approvalText").textContent = "Resolved: " + resolved.status; $("approveBtn").style.display = "none"; }
+  }
+  state.cursor = snap.watermark_seq;
+}
+
 async function syncFromCursor() {
   if (!state.auth) return;
   const r = await api(`/api/events?since=${state.cursor}`);
   if (!r.ok) return;
   const data = await r.json();
   if (data.snapshot_required) {
-    $("messages").textContent = "";
-    for (const m of data.snapshot.messages) renderMessage(m);
-    state.cursor = data.snapshot.watermark_seq;
+    applySnapshot(data.snapshot);
   } else {
     for (const ev of data.events) {
       if (ev.seq > state.cursor) {
@@ -143,6 +153,10 @@ function connectWs() {
   ws.onmessage = (e) => {
     try {
       const ev = JSON.parse(e.data);
+      if (ev.kind === "snapshot_required" && ev.snapshot) {
+        applySnapshot(ev.snapshot);
+        return;
+      }
       if (ev.seq && ev.seq > state.cursor) {
         if (ev.kind === "message") renderMessage(ev);
         else if (ev.kind === "terminal") $("termOut").textContent += ev.text + "\n";

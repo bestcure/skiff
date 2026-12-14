@@ -48,7 +48,7 @@ Save the printed:
 ### Step B — Run Automated MacBook Suite (`MacBook Terminal`, ~25–35 min)
 On your MacBook (checked out at `spike/m0-wave4`):
 
-> **Note (`SP-13` Excluded Until Closed)**: Per Wave 3 R4 governance, `sp13-recovery-posix` is automatically marked `SKIPPED (BLOCKED)` by this script because `SP-13` remains `REWORK_REQUIRED` (`CLD-W3R4-001` & `CLD-W3R4-002` macOS `__errno_location` gap).
+> **Note (`SP-13` Excluded Until Closed)**: Per Wave 3 R4 governance, `sp13-recovery-posix` is automatically marked `SKIPPED (BLOCKED)` by this script because `SP-13` remains `REWORK_REQUIRED` (`CLD-W3R4-001` & `CLD-W3R4-002` macOS `__errno_location` gap). Wave 1 (`SP-01`/`02`/`05`) and Wave 2 (`SP-04`/`08`/`09`) manifests are resolved automatically via clean temporary detached worktrees outside the main checkout.
 
 ```bash
 chmod +x ./spikes/m0/SP-14/kit/run-macbook-wave4.sh
@@ -58,7 +58,7 @@ SKIFF_CERT_SHA256="<DISPOSABLE_CERT_SHA256_PIN>" \
 ./spikes/m0/SP-14/kit/run-macbook-wave4.sh
 ```
 
-Results automatically collect under `wave4-macbook-results/`:
+Results automatically collect outside the repository under `/tmp/skiff-wave4-macbook-results/` (override with `OUT_DIR=...`), with `$HOME`, hostname, username, Tailnet IPs, and LAN IPs masked cleanly.
 - `00-prereqs.txt`, `01-tailscale-mode.json`, `02-matrix.txt`, `sp01..sp13*.log`, `03-sp14-cross-device.json`
 
 ### Step C — Interactive MacBook Checks (~15 min)
@@ -68,7 +68,7 @@ Results automatically collect under `wave4-macbook-results/`:
    - Measure **RTT vs ADE** latency button (confirm network RTT vs sub-millisecond host `ade_proc_us` are separated)
    - Kill Chrome/browser tab (`Client UI close`) while background work finishes -> reopen & confirm host-authoritative state survives
 2. On MacBook `SP-02` / `SP-04` / `SP-09`, verify 11 `Cmd+*` shortcuts and live Korean Hangul IME (`안/녕`) composition without duplicated commit chars.
-3. Optional (only if approved): run physical **reboot recovery** check (`boot_epoch` change + OS process non-survival check) and **Device Revocation** test (`POST /api/devices/<id>/revoke`).
+3. Optional (only if approved): run physical **reboot recovery** check (`boot_epoch` change + OS process non-survival check) and **Device Revocation** test (`POST /api/devices/<id>/revoke`). Note that restarting `sp14_host` generates a new disposable TLS certificate & SHA-256 pin (`CLD-W4-006`), so re-verify or re-trust the new certificate after restart.
 
 ### Step D — Cleanup After Tests (~3 min)
 1. Stop `start-windows-host.ps1` (`Ctrl+C`) and delete the disposable temp folder:
