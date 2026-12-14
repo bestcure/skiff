@@ -275,6 +275,7 @@ pub fn acquire_or_recover_lock(
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
+        opts.custom_flags(libc::O_NOFOLLOW);
     }
 
     let mut file = match opts.open(&lock_path) {
@@ -298,6 +299,11 @@ pub fn acquire_or_recover_lock(
 
     #[cfg(unix)]
     unsafe {
+        if libc::fchmod(file.as_raw_fd(), 0o600) != 0 {
+            let err = std::io::Error::last_os_error();
+            release_in_process(in_process_registered, &lock_path);
+            return Err(format!("fchmod(0600) lock failed: {err}"));
+        }
         if libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) != 0 {
             release_in_process(in_process_registered, &lock_path);
             let best_effort = std::fs::read_to_string(&lock_path)

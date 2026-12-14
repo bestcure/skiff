@@ -94,9 +94,11 @@ struct MultiPtyResult {
     runtime_before_mb: ProcMemorySample,
     runtime_during_4_ptys_mb: ProcMemorySample,
     runtime_delta_footprint_or_private_mb: f64,
-    pty_children_resident_or_ws_total_mb: f64,
-    pty_children_footprint_or_private_total_mb: f64,
+    pty_children_resident_or_ws_total_mb: Option<f64>,
+    pty_children_footprint_or_private_total_mb: Option<f64>,
     pty_children_verified_alive: usize,
+    pty_children_sampled: usize,
+    pty_child_sampling_errors: Vec<String>,
     runtime_after_close_mb: ProcMemorySample,
     pty_setup_total_ms: f64,
 }
@@ -595,14 +597,33 @@ fn run_multi_pty_bench() -> MultiPtyResult {
     let mut children_res = 0.0f64;
     let mut children_fp = 0.0f64;
     let mut children_alive = 0usize;
-    for (_, _, child, pid_opt) in &mut sessions {
-        if let Ok(None) = child.try_wait() {
-            children_alive += 1;
-            if let Some(pid) = pid_opt {
-                if let Ok(sample) = sample_process_by_pid(Some(*pid), Duration::ZERO) {
-                    children_res += sample.resident_or_ws_mb();
-                    children_fp += sample.footprint_or_private_mb();
+    let mut children_sampled = 0usize;
+    let mut child_sampling_errors = Vec::new();
+    for (idx, (_, _, child, pid_opt)) in sessions.iter_mut().enumerate() {
+        match child.try_wait() {
+            Ok(None) => {
+                children_alive += 1;
+                match pid_opt {
+                    Some(pid) => match sample_process_by_pid(Some(*pid), Duration::ZERO) {
+                        Ok(sample) => {
+                            children_res += sample.resident_or_ws_mb();
+                            children_fp += sample.footprint_or_private_mb();
+                            children_sampled += 1;
+                        }
+                        Err(e) => {
+                            child_sampling_errors.push(format!("pty[{idx}] pid={pid}: {e}"));
+                        }
+                    },
+                    None => {
+                        child_sampling_errors.push(format!("pty[{idx}]: child PID missing"));
+                    }
                 }
+            }
+            Ok(Some(status)) => {
+                child_sampling_errors.push(format!("pty[{idx}] exited early ({status})"));
+            }
+            Err(e) => {
+                child_sampling_errors.push(format!("pty[{idx}] try_wait failed: {e}"));
             }
         }
     }
@@ -619,6 +640,9 @@ fn run_multi_pty_bench() -> MultiPtyResult {
     let after = sample_process_by_pid(None, Duration::from_millis(250))
         .expect("sample runtime memory after PTY close");
 
+    let sampling_complete =
+        child_sampling_errors.is_empty() && children_sampled == children_alive && children_alive == 4;
+
     MultiPtyResult {
         pty_count: 4,
         metric_basis: before.platform_metric_basis,
@@ -627,9 +651,11 @@ fn run_multi_pty_bench() -> MultiPtyResult {
         ),
         runtime_before_mb: before,
         runtime_during_4_ptys_mb: during,
-        pty_children_resident_or_ws_total_mb: round3(children_res),
-        pty_children_footprint_or_private_total_mb: round3(children_fp),
+        pty_children_resident_or_ws_total_mb: sampling_complete.then(|| round3(children_res)),
+        pty_children_footprint_or_private_total_mb: sampling_complete.then(|| round3(children_fp)),
         pty_children_verified_alive: children_alive,
+        pty_children_sampled: children_sampled,
+        pty_child_sampling_errors: child_sampling_errors,
         runtime_after_close_mb: after,
         pty_setup_total_ms: setup_ms,
     }
@@ -876,4 +902,16 @@ async fn main() {
     };
 
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
+
+    if !report.multi_pty_4_concurrent.pty_child_sampling_errors.is_empty()
+        || report.multi_pty_4_concurrent.pty_children_sampled
+            != report.multi_pty_4_concurrent.pty_children_verified_alive
+        || report.multi_pty_4_concurrent.pty_children_footprint_or_private_total_mb.is_none()
+    {
+        eprintln!(
+            "sp12-perf-bench fail-closed: incomplete PTY child sampling: {:?}",
+            report.multi_pty_4_concurrent.pty_child_sampling_errors
+        );
+        std::process::exit(1);
+    }
 }
